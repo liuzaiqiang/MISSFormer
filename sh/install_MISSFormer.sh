@@ -6,7 +6,7 @@ set -Eeuo pipefail
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 PROJECT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
 # 环境名可覆盖，但不得覆盖已有环境。
-# 独立环境名称，默认 MISSFormer。检测已有同名环境时立即退出，不自动覆盖、删除或污染原有训练环境。若修改名称，训练测试脚本的 CONDA_ENV_NAME 也需要对应设置。
+# 独立环境默认完整路径为 CONDA_BASE/envs/MISSFormer；训练测试使用同一 CONDA_ENV_PREFIX。已有目标目录时拒绝覆盖。
 CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
 CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/MISSFormer}"
 # 可以手动指定已安装的 Conda base 路径；默认自动检测。
@@ -35,7 +35,8 @@ shift
 : "${RUN_LOG_DIR:?Start the installer without --foreground}"
 trap 's=$?; echo "[FAILED] line=$LINENO exit=$s"; exit "$s"' ERR
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]]
-if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
+[[ -r "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "[ERROR] Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 1; }
+[[ "${CONDA_ENV_PREFIX}" == /* && "${CONDA_ENV_PREFIX}" != "${CONDA_BASE}" ]] || { echo "[ERROR] Set an independent absolute CONDA_ENV_PREFIX" >&2; exit 1; }
 source "${CONDA_BASE}/etc/profile.d/conda.sh"
 # 拒绝覆盖已有环境；此处只检测名称，不删除任何文件。
 if [[ -e "${CONDA_ENV_PREFIX}" ]]; then

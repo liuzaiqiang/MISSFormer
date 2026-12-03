@@ -47,7 +47,7 @@ EfficientSelfAtten首先将 B×N×C 输入映射为查询Q，按头数h拆为 B�
 
 ## 10. 数据集、训练划分与物理意义
 
-当前仓库训练列表有2211个二维NPZ条目，来自18个病例；测试列表有12个病例，列表层面不交叉。train.py自动在数据根目录追加train_npz，test.py追加test_vol_h5。读取原作者列表而不是随机重新拆分，保持当前复现协议。训练器没有独立验证集，也没有验证驱动的best权重管理；周期和末轮checkpoint不能被称为验证集最优。本项目不额外将18例再拆分。测试病例不能用于反复挑选权重、种子或模型结构后仍声称无偏独立测试。论文中还涉及ACDC实验，但当前仓库没有ACDC数据加载和训练入口，故目前不能把ACDC标记为可运行，更不能虚构ColonDB的原作者结果。原始数据说明使用CT窗截断[-125,275]后归一化到[0,1]，实际共享文件是否遵守该预处理需要检查真实数据与生成记录。数据集上四级默认路径并不证明各模型看到的文件内容相同，建议记录列表及数据文件哈希。
+当前仓库训练列表有2211个二维NPZ条目，来自18个病例；测试列表有12个病例，列表层面不交叉。train.py自动在数据根目录追加train_npz，test.py追加test_vol_h5。读取原作者列表而不是随机重新拆分，保持当前复现协议。原作者训练器没有独立验证集，也没有验证驱动的best权重管理；本分支后续新增基于test_vol的在线TopN观察，仍无独立验证集，固定末轮权重不能被称为验证集最优。本项目不额外将18例再拆分。测试病例不能用于反复挑选权重、种子或模型结构后仍声称无偏独立测试。论文中还涉及ACDC实验，但当前仓库没有ACDC数据加载和训练入口，故目前不能把ACDC标记为可运行，更不能虚构ColonDB的原作者结果。原始数据说明使用CT窗截断[-125,275]后归一化到[0,1]，实际共享文件是否遵守该预处理需要检查真实数据与生成记录。数据集上四级默认路径并不证明各模型看到的文件内容相同，建议记录列表及数据文件哈希。
 
 ## 11. 数据增强与类型
 
@@ -75,7 +75,7 @@ Synapse_dataset训练分支使用imgaug的SomeOf从翻转、噪声、模糊、�
     CUDA_VISIBLE_DEVICES=1 bash sh/start_train_synapse.sh
     CKPT=/实际实验目录/epoch_399.pth bash sh/start_test_synapse.sh
 
-训练、测试脚本默认自动激活MISSFormer，也允许通过PYTHON_BIN指定解释器。DATA_ROOT可覆盖共享Synapse根目录。注意这个根目录必须同时包含train_npz和test_vol_h5，而不是直接填train_npz，否则原入口会重复拼接。日志路径和PID在启动时打印。通过tail -f查看日志，通过ps -fp PID确认进程身份；不要只凭PID文件存在判断进程仍然运行。nohup抵抗普通终端挂断，不保证服务器重启、容器回收或GPU故障后任务继续。
+训练、测试脚本通过CONDA_BASE与CONDA_ENV_PREFIX自动激活指定完整路径的环境，并使用该环境bin/python。DATA_ROOT可覆盖共享Synapse根目录。注意这个根目录必须同时包含train_npz和test_vol_h5，而不是直接填train_npz，否则原入口会重复拼接。日志路径和PID在启动时打印。通过tail -f查看日志，通过ps -fp PID确认进程身份；不要只凭PID文件存在判断进程仍然运行。nohup抵抗普通终端挂断，不保证服务器重启、容器回收或GPU故障后任务继续。
 
 ## 16. 如何严谨比较 EMCAD 和 MISSFormer
 
@@ -83,8 +83,12 @@ Synapse_dataset训练分支使用imgaug的SomeOf从翻转、噪声、模糊、�
 
 ## 17. 源码阅读建议和验收边界
 
-推荐先看train.py、trainer.py和datasets/dataset_synapse.py，理解参数如何从Shell传入以及一个batch如何流向loss；随后读networks/segformer.py中的OverlapPatchEmbeddings、EfficientSelfAtten、DWConv、MixFFN_skip、TransformerBlock和MiT；再读networks/MISSFormer.py中的BridgeLayer_4、BridegeBlock_4、PatchExpand、FinalPatchExpand_X4和MyDecoderLayer；最后读test.py及utils.py。遇到reshape和permute时画出每一轴的含义，并写下元素数量，检查是否维持空间位置映射。可以在自己的服务器运行一次小batch前后向，利用hook打印桥接输入输出，再检查参数是否更新、保存checkpoint并严格重载。不要把这些建议描述成已完成测试。本次是远程源码修改，尚未执行安装、真实数据、完整模型前后向、显存测量、训练或预测输出验证。当前原作者只公开本仓库中的Synapse入口，不具备7个数据集启动脚本。全文件逐行200字注释仍未完成，核心结构添加了详细模块说明，不能将模块说明误报为所有代码逐行注释。正式启动前还需要检查指标空集合逻辑、体素间距、真实数据类型、模型依赖和GPU显存。
+推荐先看train.py、trainer.py和datasets/dataset_synapse.py，理解参数如何从Shell传入以及一个batch如何流向loss；随后读networks/segformer.py中的OverlapPatchEmbeddings、EfficientSelfAtten、DWConv、MixFFN_skip、TransformerBlock和MiT；再读networks/MISSFormer.py中的BridgeLayer_4、BridegeBlock_4、PatchExpand、FinalPatchExpand_X4和MyDecoderLayer；最后读test.py及utils.py。遇到reshape和permute时画出每一轴的含义，并写下元素数量，检查是否维持空间位置映射。可以在自己的服务器运行一次小batch前后向，利用hook打印桥接输入输出，再检查参数是否更新、保存checkpoint并严格重载。不要把这些建议描述成已完成测试。本次是远程源码修改，尚未执行安装、真实数据、完整模型前后向、显存测量、训练或预测输出验证。当前本仓库只有Synapse入口，不具备7个数据集启动脚本。全文件逐行200字注释仍未完成，核心结构添加了详细模块说明，不能将模块说明误报为所有代码逐行注释。正式启动前还需要检查指标空集合逻辑、体素间距、真实数据类型、模型依赖和GPU显存。
 
 ## 18. 建议亲自完成的学习实验
 
 第一项练习是张量形状追踪。在不改动模型计算过程的前提下，为编码器四级输出、桥接容器、四个解码层注册前向钩子，打印输入输出形状及数据类型，并将打印结果与本指南中的尺寸推导逐项比较。观察最深层解码器为什么只执行上采样，尝试统计实际被调用的Transformer块数量。不要仅凭模型结构打印中的层数判断实际计算深度。第二项练习是梯度追踪。对一个训练样本执行正常损失反向传播，记录关键线性层、深度卷积、桥接注意力和最后分类头的梯度是否存在、是否有限，并区分没有参与前向的参数与梯度数值恰好为零的参数。这两种现象的原因不同，不能统一解释成模型训练失败。第三项练习是逐病例评价：固定一个真实权重，读取一例测试体，保存预测掩膜，再从掩膜独立计算每类重叠程度。确认分类编号、切片顺序、原始尺寸、空标签情况以及距离单位；任何指标差异先检查统计口径，不要立即认为模型结构存在错误。第四项练习是实验目录追溯。选择两个不同随机种子或不同批大小，仅运行路径构造而不启动完整训练，观察实际学习率是否随作者规定的条件变化，验证输出目录不会互相覆盖。最后记录数据列表哈希、源代码提交、环境清单和具体运行命令。只有完成真实执行及资源消耗检查之后，才能把代码从工程候选状态提升为正式科研训练可用状态。这些学习练习也有助于理解为何复现不仅仅是下载代码、安装依赖和观察一个最终平均指标。
+
+## 19. 本分支新增的在线TopN机制
+
+参考 EMCAD 指定分支 trainer.py、utils/utils.py 及 utils/synapse_candidate_selection.py，首先在每个epoch的训练更新全部结束之后，完整遍历12个test_vol病例，使用MISSFormer原有的单输出头与输入归一化计算病例级前景宏平均Dice。只有当前Dice达到包含边界的百分数门槛且榜单未满或严格超过榜单末位，才进行第二遍完整推理，计算Dice、HD95、IoU、ASSD，按第二遍实际指标命名权重。排名使用第一次未舍入的Dice；相同Dice保留较早轮次。记录各轮Dice及候选历史，淘汰时只删除当前运行目录中该榜单生成的旧权重，固定末轮另行保存（可关）。默认门槛0而非EMCAD的84.10，避免未经验证的模型间阈值迁移。评估函数没有optimizer参数，使用eval、no_grad、独立DataLoader RNG、随机状态恢复和模型参数版本/缓冲区校验，不调用backward或step；评估结束恢复每个模块原training标志。该设计防止正常评估路径更新模型参数，但不是任意自定义forward的安全沙箱，也不意味着用测试病例挑选权重没有统计偏差。正式独立测试仍需独立数据或预先固定末轮权重及实验配置。
