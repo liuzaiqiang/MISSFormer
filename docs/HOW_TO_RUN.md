@@ -20,3 +20,19 @@
     CONDA_BASE=/home/mlf/anaconda3 CONDA_ENV_PREFIX=/home/mlf/anaconda3/envs/MISSFormer SYNAPSE_TOPK_SIZE=8 SYNAPSE_TOPK_DICE_THRESHOLD=80 bash sh/start_train_synapse.sh
 
 安装、训练、测试都使用 CONDA_BASE 与 CONDA_ENV_PREFIX；安装按 prefix 创建环境，训练测试自动激活完整路径。默认环境 MISSFormer，不使用 transunet。尚未在真实GPU执行。
+
+## 多种子连续训练（仅Synapse）
+
+参考 EMCAD 的 sh/run_seed_queue.sh，新增 MISSFormer 的同名脚本。它默认后台运行，逐个 seed 复用原训练启动器，source 后等待真实 Python PID 退出才启动下一项，不自动调用独立测试脚本、不自动选择最佳种子，也不更改训练、模型、TopN或数据划分。每个 seed 仍然独立创建实验目录、日志及榜单。
+
+    bash sh/run_seed_queue.sh synapse 2222 3407 5678
+
+环境覆盖对整条队列生效：
+
+    CONDA_BASE=/home/mlf/anaconda3 CONDA_ENV_PREFIX=/home/mlf/anaconda3/envs/MISSFormer CUDA_VISIBLE_DEVICES=1 SYNAPSE_TOPK_SIZE=6 bash sh/run_seed_queue.sh synapse 2222 3407 5678
+
+CONTINUE_ON_ERROR=0（默认）失败即停止；1则失败后继续，但队列最终状态仍为失败。RUN_PURPOSE 可填写实验目的。拒绝重复seed、越界seed及非Synapse数据集。日志位于 logs/seed_queue_synapse_时间_随机后缀/，其中 queue.log 为队列日志，queue.pid 为队列PID，status 为总体状态，results.tsv 为每个seed的退出状态及训练目录、日志。启动时打印实际路径。停止前核对队列进程身份后使用 kill -TERM <queue PID>；队列尝试向当前训练进程转发TERM，且不再启动后续seed。不要用 kill -9 作为正常停止方式。此队列只保证同一队列内部串行，不禁止独立队列或其他进程使用同一GPU。
+
+测试仍通过 CKPT=明确权重 bash sh/start_test_synapse.sh 独立执行；固定末轮权重可用于预先规定的统一报告协议，不根据12例测试指标事后挑种子。
+
+验收：本地 bash -n 与模拟训练进程检查通过，覆盖三种子串行、训练失败停止、启动失败后继续、TERM停止、非法/重复种子拒绝。未在真实3090Ti、Conda及Synapse数据上执行。
