@@ -122,6 +122,7 @@ if __name__ == "__main__":
 
     if args.img_size != 224:
         raise ValueError('MISSFormer bridge is fixed at 224x224')
+    # 权重选择优先使用显式checkpoint路径，其次保留旧版output_dir选择行为，最后才回退到项目上四级的共享默认权重。共享默认名不是官方发布文件的证据；必须存在真实权重且与模型结构严格匹配，禁止静默跳过不匹配参数。
     if args.checkpoint:
         snapshot = args.checkpoint
     elif args.output_dir:
@@ -134,6 +135,7 @@ if __name__ == "__main__":
     if not os.path.isfile(snapshot):
         raise FileNotFoundError('MISSFormer checkpoint not found: ' + snapshot)
     net = MISSFormer(num_classes=args.num_classes).cuda(0)
+    # 使用CPU映射反序列化完整模型权重，再复制到GPU实例的对应参数和缓冲区。strict=True检查缺失和多余键，并对尺寸不匹配抛出异常，避免使用部分加载的模型产生虚假测试结果。只加载来自可信来源的checkpoint，旧PyTorch的反序列化可能执行不可信内容。
     msg = net.load_state_dict(torch.load(snapshot, map_location='cpu'), strict=True)
     print('MISSFormer checkpoint:', snapshot, msg)
     snapshot_name = snapshot.split('/')[-1]

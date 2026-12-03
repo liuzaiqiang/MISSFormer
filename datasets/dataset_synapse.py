@@ -24,6 +24,7 @@ def mask_to_onehot(mask, ):
     semantic_map = np.stack(semantic_map, axis=-1).astype(np.int32)
     return semantic_map
 
+# 图像增强与分割标签几何变换必须同步。原代码先将标签转为one-hot，然后由同一个确定性增强器处理图像及分割图，最后argmax恢复整数类别。保留原作者机制，同时需要在实际环境检查旧imgaug接口以及输出标签集合，防止插值引入非法标签。
 def augment_seg(img_aug, img, seg ):
     seg = mask_to_onehot(seg)
     aug_det = img_aug.to_deterministic() 
@@ -72,6 +73,7 @@ class RandomGenerator(object):
         return sample
 
 
+# PyTorch Dataset以文件列表为索引，从共享数据目录加载训练NPZ切片或测试H5病例。训练分支执行增强和尺寸调整，测试分支保留三维原始数组以便后续逐切片推理和病例级评价。文件列表的case_name提供可追踪标识，不能仅按不同目录的文件顺序匹配病例。
 class Synapse_dataset(Dataset):
     def __init__(self, base_dir, list_dir, split, img_size, norm_x_transform=None, norm_y_transform=None):
         self.norm_x_transform = norm_x_transform

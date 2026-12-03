@@ -3,21 +3,26 @@
 set -Eeuo pipefail
 
 # 运行路径以脚本所在项目为准，不受调用者当前工作目录影响。
+# 项目根目录由脚本本身的位置计算，不依赖调用命令时所在的目录。进入该目录后，原作者使用的相对 Python 模块和文件列表路径才能稳定解析。上四级路径均以这个根目录为基准，而不是以 sh/ 文件夹为基准。
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
 
 # 公共数据根目录：项目上四级；train.py 自行追加 train_npz，故这里不能重复追加。
+# 数据集根目录默认指向公共 Synapse 文件夹，训练或测试 Python 入口会在其下自动拼接相应子目录。显式设置时应传入 Synapse 根目录而不是 train_npz 或 test_vol_h5，避免重复拼接。不会复制或修改公共数据。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
 # 默认使用已激活的 Python 环境，也可显式指定解释器绝对路径。
 # CONDA_BASE 可指定服务器已有 base；默认由 conda info --base 检测。
 # CONDA_ENV_NAME 指向独立 MISSFormer 环境，避免误用 EMCAD 的依赖。
+# 安装脚本创建的独立环境默认名为 MISSFormer。若服务器上环境名称不同，可在调用时设置 CONDA_ENV_NAME；若已明确设置 PYTHON_BIN，则不自动激活环境，由调用者自行确保 Python 和依赖版本正确。
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-MISSFormer}"
+# 该变量用于定位已有 Conda base，而非新环境的路径；默认通过 conda info --base 自动取得。如果服务器没有初始化 conda shell，需要先将 CONDA_BASE 指向已有安装目录，以便 source 其 etc/profile.d/conda.sh 文件。
 CONDA_BASE="${CONDA_BASE:-}"
 if [[ -z "${PYTHON_BIN:-}" ]]; then
   if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
   source "${CONDA_BASE}/etc/profile.d/conda.sh"
   conda activate "${CONDA_ENV_NAME}"
 fi
+# Python 解释器必须来自已安装的 MISSFormer 环境。如果显式覆盖为其他绝对路径，就绕过自动激活逻辑。-u 由下方命令添加，使 stdout 和 stderr 尽量实时进入后台日志，便于远程监控。
 PYTHON_BIN="${PYTHON_BIN:-python}"
 # 以下保留当前 train.py 的默认配置；当前 Python 入口硬编码 GPU 0。
 # SEED 固定随机初始化和采样过程；不同种子需要独立记录，不能按测试集最优值挑选。
@@ -32,8 +37,10 @@ MAX_EPOCHS="${MAX_EPOCHS:-400}"
 BASE_LR="${BASE_LR:-0.05}"
 # DETERMINISTIC=1 启用 cuDNN 确定性配置，0允许 benchmark；不保证跨设备位级一致。
 DETERMINISTIC="${DETERMINISTIC:-1}"
+# 训练产生的 checkpoint、config.json、TensorBoard事件文件及作者原始 log.txt 都留在当前项目内，默认 model_pth。公共 pretrained_pth 只用于读取共享权重，不能把每次训练产物写回公共权重目录。目录中记录真正生效的学习率。
 OUTPUT_ROOT="${OUTPUT_ROOT:-${PROJECT_DIR}/model_pth}"
 # 物理GPU编号由该变量控制，Python 内部使用映射后的逻辑 cuda:0。
+# 用于选择物理 GPU 编号，默认0。若设置为1，程序只能看到物理第二张卡，而 Python 中的 cuda:0 表示第一张可见卡；本脚本按单卡训练配置使用，不能将多个编号同时传入并误认为已启用多卡。
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export CUDA_VISIBLE_DEVICES
 
@@ -50,14 +57,18 @@ for n in "${BATCH_SIZE}" "${MAX_EPOCHS}"; do [[ "${n}" =~ ^[1-9][0-9]*$ ]] || { 
 DATA_ROOT="$(realpath "${DATA_ROOT}")"
 
 # 使用核心超参数拼接目录；每次任务再使用唯一运行目录，避免覆盖历史权重。
+# 为本次任务生成可追踪的运行标识，包含数据集、时间、当前进程号和随机数。这个标识用于日志和后台进程环境；实际输出目录还使用原子创建的随机后缀，防止同一秒并发启动覆盖旧实验。
 RUN_ID="train_Synapse_$(date +%F_%H%M%S)_$$_${RANDOM}"
 mkdir -p "${PROJECT_DIR}/logs"
 RUN_DIR="$("${PYTHON_BIN}" "${PROJECT_DIR}/experiment_paths.py" "${OUTPUT_ROOT}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${DETERMINISTIC}")"
 RUN_DIR="$(realpath "${RUN_DIR}")"
+# 后台输出日志记录参数、命令、Python 标准输出和错误栈。训练总日志位于项目根目录 logs；测试总日志位于独立测试目录。关闭 Xshell 不影响普通 nohup 任务输出日志，除非服务器本身停止任务。
 LOG_FILE="${PROJECT_DIR}/logs/train_Synapse_MISSFormer_imgSize_${IMG_SIZE}_bs_${BATCH_SIZE}_lr_${BASE_LR}_maxepo_${MAX_EPOCHS}_seed_${SEED}_$(basename "${RUN_DIR}").log"
+# 保存后台 Python 进程编号的独立文件。它只记录启动时的进程身份，不证明任务仍在运行；停止任务前应核对 ps 输出以及对应命令和运行目录，避免因系统复用 PID 误杀其他科研任务。
 PID_FILE="${RUN_DIR}/train.pid"
 
 # 输出命令及配置；原作者的 trainer 仍在 RUN_DIR 写入 log.txt 和 checkpoint。
+# Bash 数组用于构造实际执行命令，每个选项和值保持独立元素，避免路径中有空格时发生意外拆分。参数通过数组展开传给 Python，不能在 Shell 里声明后就认为已经生效，仍应检查 Python 解析逻辑与最终日志。
 CMD=("${PYTHON_BIN}" -u train.py --dataset Synapse --root_path "${DATA_ROOT}" --output_dir "${OUTPUT_ROOT}" --run_dir "${RUN_DIR}" --num_classes 9 --n_gpu 1 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
 { printf 'RUN_DIR=%s\n' "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"
 

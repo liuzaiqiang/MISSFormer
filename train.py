@@ -13,6 +13,7 @@ from trainer import trainer_synapse
 import warnings
 warnings.filterwarnings('ignore')
 
+# 以下 argparse 定义负责接收命令行超参数与路径。需要区别声明的选项和实际生效的功能：max_iterations、AMP、resume 等原代码存在声明，但 trainer 未实现对应控制，不能据此宣称支持。默认路径由 experiment_paths 统一定义，避免 Shell 和 Python 各维护一套硬编码路径。
 parser = argparse.ArgumentParser()
 parser.add_argument('--root_path', type=str,
                     default=str(DATA_ROOT), help='root dir for data')
@@ -91,6 +92,7 @@ if __name__ == "__main__":
         },
     }
 
+    # 保存用户请求的学习率，再应用原作者的条件缩放规则。这样 config.json 能区分传入值和真实训练值，实验目录按实际生效学习率构造。缩放不是普遍适用的线性规则，仅在原代码所规定的非24且可被5整除的批量下触发。
     args.requested_base_lr = args.base_lr
     args.base_lr = effective_lr(args.batch_size, args.base_lr)
     if args.img_size != 224:
@@ -113,6 +115,7 @@ if __name__ == "__main__":
             raise ValueError('Reserved run directory missing or already used: ' + args.output_dir)
     save_config(args, args.output_dir)
 
+    # 实例化真实主模型，Synapse包含背景和八个前景器官，因此输出九个logits通道。逻辑cuda:0是CUDA_VISIBLE_DEVICES映射后的第一张可见显卡；不再在Python内部覆盖Shell指定的物理卡。主模型构造函数中的encoder_pretrained参数未参与读取，不额外引入预训练。
     net = MISSFormer(num_classes=args.num_classes).cuda(0)
 
 

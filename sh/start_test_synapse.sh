@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
 # MISSFormer Synapse 后台测试入口；每次只测试调用者明确选择的一个权重。
 set -Eeuo pipefail
+# 项目根目录由脚本本身的位置计算，不依赖调用命令时所在的目录。进入该目录后，原作者使用的相对 Python 模块和文件列表路径才能稳定解析。上四级路径均以这个根目录为基准，而不是以 sh/ 文件夹为基准。
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
 
 # 公共数据根目录：test.py 会自行追加 test_vol_h5。
+# 数据集根目录默认指向公共 Synapse 文件夹，训练或测试 Python 入口会在其下自动拼接相应子目录。显式设置时应传入 Synapse 根目录而不是 train_npz 或 test_vol_h5，避免重复拼接。不会复制或修改公共数据。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
 # CONDA_BASE 可指定服务器已有 base；默认由 conda info --base 检测。
 # CONDA_ENV_NAME 指向独立 MISSFormer 环境，避免误用 EMCAD 的依赖。
+# 安装脚本创建的独立环境默认名为 MISSFormer。若服务器上环境名称不同，可在调用时设置 CONDA_ENV_NAME；若已明确设置 PYTHON_BIN，则不自动激活环境，由调用者自行确保 Python 和依赖版本正确。
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-MISSFormer}"
+# 该变量用于定位已有 Conda base，而非新环境的路径；默认通过 conda info --base 自动取得。如果服务器没有初始化 conda shell，需要先将 CONDA_BASE 指向已有安装目录，以便 source 其 etc/profile.d/conda.sh 文件。
 CONDA_BASE="${CONDA_BASE:-}"
 if [[ -z "${PYTHON_BIN:-}" ]]; then
   if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
   source "${CONDA_BASE}/etc/profile.d/conda.sh"
   conda activate "${CONDA_ENV_NAME}"
 fi
+# Python 解释器必须来自已安装的 MISSFormer 环境。如果显式覆盖为其他绝对路径，就绕过自动激活逻辑。-u 由下方命令添加，使 stdout 和 stderr 尽量实时进入后台日志，便于远程监控。
 PYTHON_BIN="${PYTHON_BIN:-python}"
 # 默认测试权重从项目上四级共享 pretrained_pth/MISSFormer 读取；训练完成后显式 CKPT 指定权重更可靠。
+# 测试权重为完整分割 state_dict，不是任意编码器权重。默认共享文件名仅是工程约定，需要实际存在；正式实验应显式提供本次训练的 checkpoint 文件，以避免误测其他实验。加载采用 strict=True，不跳过不匹配参数。
 CKPT="${CKPT:-${PROJECT_DIR}/../../../../pretrained_pth/MISSFormer/missformer_synapse.pth}"
+# 用于选择物理 GPU 编号，默认0。若设置为1，程序只能看到物理第二张卡，而 Python 中的 cuda:0 表示第一张可见卡；本脚本按单卡训练配置使用，不能将多个编号同时传入并误认为已启用多卡。
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export CUDA_VISIBLE_DEVICES
 # SEED 固定随机初始化和采样过程；不同种子需要独立记录，不能按测试集最优值挑选。
@@ -33,6 +40,7 @@ BASE_LR="${BASE_LR:-0.05}"
 # DETERMINISTIC=1 启用 cuDNN 确定性配置，0允许 benchmark；不保证跨设备位级一致。
 DETERMINISTIC="${DETERMINISTIC:-1}"
 # 1 保存 NIfTI，0 仅计算原作者指标；原作者测试程序未实现 PNG 导出。
+# 控制是否输出原图、真实标签和预测体的 NIfTI 文件。设置0可以减少磁盘开销但不会生成对应体数据，设置1便于后续可视化。此选项不改变模型预测或指标。现有 NIfTI spacing 是作者名义设置，并非经核验的真实医学空间。
 SAVE_NIFTI="${SAVE_NIFTI:-1}"
 
 command -v "${PYTHON_BIN}" >/dev/null
@@ -49,16 +57,22 @@ CKPT_DIR="$(dirname "${CKPT}")"
 CKPT_NAME="$(basename "${CKPT}")"
 
 # 指定实际权重文件，允许任意名称；独立测试目录位于该权重所在目录。
+# 为本次任务生成可追踪的运行标识，包含数据集、时间、当前进程号和随机数。这个标识用于日志和后台进程环境；实际输出目录还使用原子创建的随机后缀，防止同一秒并发启动覆盖旧实验。
 RUN_ID="test_Synapse_$(date +%F_%H%M%S)_$$_${RANDOM}"
-TEST_OUTPUT_ROOT="${TEST_OUTPUT_ROOT:-${CKPT_DIR}/test_results}"
-# 共享默认权重目录不写入实验结果；输出保存到项目内，保护公共权重。
 if [[ "${CKPT}" == "$(realpath -m "${PROJECT_DIR}/../../../../pretrained_pth")/"* ]]; then
-  TEST_OUTPUT_ROOT="${PROJECT_DIR}/test_results/MISSFormer"
+  DEFAULT_TEST_OUTPUT_ROOT="${PROJECT_DIR}/test_results/MISSFormer"
+else
+  DEFAULT_TEST_OUTPUT_ROOT="${CKPT_DIR}/test_results"
 fi
+# 用户显式指定输出位置时优先使用；默认不向共享权重目录写结果。
+TEST_OUTPUT_ROOT="${TEST_OUTPUT_ROOT:-${DEFAULT_TEST_OUTPUT_ROOT}}"
 mkdir -p "${TEST_OUTPUT_ROOT}"
 RUN_DIR="$(mktemp -d "${TEST_OUTPUT_ROOT}/${RUN_ID}_XXXXXX")"
+# 后台输出日志记录参数、命令、Python 标准输出和错误栈。训练总日志位于项目根目录 logs；测试总日志位于独立测试目录。关闭 Xshell 不影响普通 nohup 任务输出日志，除非服务器本身停止任务。
 LOG_FILE="${RUN_DIR}/test.log"
+# 保存后台 Python 进程编号的独立文件。它只记录启动时的进程身份，不证明任务仍在运行；停止任务前应核对 ps 输出以及对应命令和运行目录，避免因系统复用 PID 误杀其他科研任务。
 PID_FILE="${RUN_DIR}/test.pid"
+# Bash 数组用于构造实际执行命令，每个选项和值保持独立元素，避免路径中有空格时发生意外拆分。参数通过数组展开传给 Python，不能在 Shell 里声明后就认为已经生效，仍应检查 Python 解析逻辑与最终日志。
 CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --checkpoint "${CKPT}" --run_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
 if [[ "${SAVE_NIFTI}" == 1 ]]; then CMD+=(--is_savenii); fi
 { printf 'CKPT=%s\nRUN_DIR=%s\n' "${CKPT}" "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"

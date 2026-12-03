@@ -51,6 +51,7 @@ def trainer_synapse(args, model, snapshot_path):
     model.train()
     ce_loss = CrossEntropyLoss()
     dice_loss = DiceLoss(num_classes)
+    # 保留作者使用的随机梯度下降优化器及momentum=0.9、weight_decay=0.0001；优化器绑定模型注册参数并在后续每个batch调用step。学习率的实际值由train.py的条件缩放和本文件的多项式调度共同决定，不应仅记录Shell中请求的初始值。
     optimizer = optim.SGD(model.parameters(), lr=base_lr, momentum=0.9, weight_decay=0.0001)
     writer = SummaryWriter(snapshot_path + '/log')
     iter_num = 0
@@ -68,11 +69,13 @@ def trainer_synapse(args, model, snapshot_path):
             # outputs = F.interpolate(outputs, size=label_batch.shape[1:], mode='bilinear', align_corners=False)
             loss_ce = ce_loss(outputs, label_batch[:].long())
             loss_dice = dice_loss(outputs, label_batch, softmax=True)
+            # 总损失为交叉熵与Dice损失加权和，前者对每个位置的类别预测进行监督，后者改善区域重叠的优化目标。两项权重保持作者原始代码0.4与0.6。不能提前argmax，因为离散操作不能为正常反向传播提供连续梯度。
             loss = 0.4 * loss_ce + 0.6 * loss_dice
             # print("loss-----------", loss)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+            # 多项式衰减以实际最大迭代数为分母、0.9为指数。此处在optimizer.step之后更新参数组的学习率，新的学习率影响下一次优化步骤；与在step之前更新并不严格等价。保持原实现，不将命令行未使用的max_iterations强行替换实际总步数。
             lr_ = base_lr * (1.0 - iter_num / max_iterations) ** 0.9
             for param_group in optimizer.param_groups:
                 param_group['lr'] = lr_

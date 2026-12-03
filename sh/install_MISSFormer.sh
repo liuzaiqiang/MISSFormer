@@ -2,18 +2,25 @@
 # Linux x86_64 / RTX3090Ti；原作者 Python3.6.13、PyTorch1.8.0、CUDA11.1.1。
 # 仅建立独立 MISSFormer 环境，默认后台执行；不修改现有 EMCAD 环境。
 set -Eeuo pipefail
+# 定位安装脚本绝对路径，以便 nohup 子进程重新调用同一个脚本。父进程只负责分配日志目录和启动子进程，真正的安装过程在内部 --foreground 分支执行。
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 PROJECT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
 # 环境名可覆盖，但不得覆盖已有环境。
+# 独立环境名称，默认 MISSFormer。检测已有同名环境时立即退出，不自动覆盖、删除或污染原有训练环境。若修改名称，训练测试脚本的 CONDA_ENV_NAME 也需要对应设置。
 ENV_NAME="${ENV_NAME:-MISSFormer}"
 # 可以手动指定已安装的 Conda base 路径；默认自动检测。
 CONDA_BASE="${CONDA_BASE:-}"
 # 官方 README 的版本；配套 torchvision 与 CUDA 构建严格匹配。
+# 作者公开README指定Python3.6.13，因此优先选择该版本。Python3.6已经停止维护，旧包可能因镜像或系统兼容性安装失败，不能直接把更高版本当作等价复现。
 PYTHON_VERSION="${PYTHON_VERSION:-3.6.13}"
+# PyTorch CUDA wheel 版本使用作者1.8.0对应cu111构建，包含CUDA运行时所需组件。不能将普通CPU构建当作GPU环境；服务器实际驱动与CUDA可用性须通过安装后的计算测试确认。
 TORCH_VERSION="${TORCH_VERSION:-1.8.0+cu111}"
+# torchvision必须与PyTorch版本匹配，1.8.0对应0.9.0系列。当前工程使用其中的数据转换与归一化功能，版本错配可能造成import异常，甚至改变数据预处理行为。
 VISION_VERSION="${VISION_VERSION:-0.9.0+cu111}"
+# 官方历史wheel索引地址，用于获取特定CUDA版本的旧构建。允许在调用时显式替换为可信镜像；安装脚本不会修改全局pip配置。
 TORCH_WHEELS="${TORCH_WHEELS:-https://download.pytorch.org/whl/torch_stable.html}"
 # 日志位于 sh/logs 下，每次安装独立，避免覆盖历史。
+# 安装过程与训练日志区分开，默认位于项目sh/logs中。安装子进程的stdout和stderr保存到install.log，保存环境清单以便未来在其他服务器复现。
 LOG_ROOT="${INSTALL_LOG_ROOT:-${PROJECT_DIR}/sh/logs}"
 if [[ "${1:-}" != --foreground ]]; then
   mkdir -p "${LOG_ROOT}"
