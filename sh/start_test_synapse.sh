@@ -59,8 +59,8 @@ CKPT_DIR="$(dirname "${CKPT}")"
 CKPT_NAME="$(basename "${CKPT}")"
 
 # 指定实际权重文件，允许任意名称；独立测试目录位于该权重所在目录。
-# 为本次任务生成可追踪的运行标识，包含数据集、时间、当前进程号和随机数。这个标识用于日志和后台进程环境；实际输出目录还使用原子创建的随机后缀，防止同一秒并发启动覆盖旧实验。
-RUN_ID="test_Synapse_$(date +%F_%H%M%S)_$$_${RANDOM}"
+# 独立测试目录使用服务器本地时间戳 YYYYMMDDHHMMSS，不附加随机数或PID；已存在则拒绝覆盖。
+
 if [[ "${CKPT}" == "$(realpath -m "${PROJECT_DIR}/../../../../pretrained_pth")/"* ]]; then
   DEFAULT_TEST_OUTPUT_ROOT="${PROJECT_DIR}/test_results/MISSFormer"
 else
@@ -69,7 +69,9 @@ fi
 # 用户显式指定输出位置时优先使用；默认不向共享权重目录写结果。
 TEST_OUTPUT_ROOT="${TEST_OUTPUT_ROOT:-${DEFAULT_TEST_OUTPUT_ROOT}}"
 mkdir -p "${TEST_OUTPUT_ROOT}"
-RUN_DIR="$(mktemp -d "${TEST_OUTPUT_ROOT}/${RUN_ID}_XXXXXX")"
+RUN_ID="test_Synapse_$(date +%Y%m%d%H%M%S)"
+RUN_DIR="${TEST_OUTPUT_ROOT}/${RUN_ID}"
+mkdir -- "${RUN_DIR}"
 # 后台输出日志记录参数、命令、Python 标准输出和错误栈。训练总日志位于项目根目录 logs；测试总日志位于独立测试目录。关闭 Xshell 不影响普通 nohup 任务输出日志，除非服务器本身停止任务。
 LOG_FILE="${RUN_DIR}/test.log"
 # 保存后台 Python 进程编号的独立文件。它只记录启动时的进程身份，不证明任务仍在运行；停止任务前应核对 ps 输出以及对应命令和运行目录，避免因系统复用 PID 误杀其他科研任务。

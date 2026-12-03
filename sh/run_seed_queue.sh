@@ -46,7 +46,9 @@ export CUDA_VISIBLE_DEVICES CONTINUE_ON_ERROR QUEUE_RUN_TEST QUEUE_TEST_CHECKPOI
 
 if (( QUEUE_WORKER == 0 )); then
   mkdir -p "${PROJECT_DIR}/logs"
-  QUEUE_DIR="$(mktemp -d "${PROJECT_DIR}/logs/seed_queue_synapse_$(date +%Y%m%d_%H%M%S)_XXXXXX")"
+  # GPU编号区分不同显卡的队列；时间戳精确到秒，不使用随机后缀。
+  QUEUE_DIR="${PROJECT_DIR}/logs/seed_queue_synapse_gpu_${CUDA_VISIBLE_DEVICES}_$(date +%Y%m%d%H%M%S)"
+  mkdir -- "${QUEUE_DIR}"
   printf 'QUEUED\n' > "${QUEUE_DIR}/status"
   nohup env QUEUE_DIR="${QUEUE_DIR}" bash "${SCRIPT_PATH}" --queue-worker synapse "${SEEDS[@]}" > "${QUEUE_DIR}/queue.log" 2>&1 < /dev/null &
   QUEUE_PID=$!

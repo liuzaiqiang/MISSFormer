@@ -4,7 +4,6 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
-import tempfile
 
 # 项目位置由本文件确定，避免从 sh、IDE 或其他工作目录启动时相对路径漂移。
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -20,14 +19,22 @@ def effective_lr(batch_size, base_lr):
     return base_lr * (batch_size / 24) if batch_size != 24 and batch_size % 5 == 0 else base_lr
 
 
+def reserve_timestamp_dir(parent, prefix=""):
+    """以服务器本地时间精确到秒创建目录；已存在则拒绝覆盖，不添加随机后缀。"""
+    parent = Path(parent).expanduser().resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = parent / (prefix + datetime.now().strftime("%Y%m%d%H%M%S"))
+    directory.mkdir(exist_ok=False)
+    return str(directory)
+
+
 def reserve_run_dir(output_root, img_size, batch_size, max_epochs, base_lr, seed, deterministic):
     """原子地创建唯一目录；使用实际生效学习率和核心超参数，避免覆盖历史训练。"""
     parent = Path(output_root).expanduser().resolve() / "Synapse" / "dataset_Synapse" / "model_MISSFormer"
     for key, value in (("img", int(img_size)), ("batch", int(batch_size)), ("epochs", int(max_epochs)),
                        ("lr", format(float(base_lr), ".12g")), ("seed", int(seed)), ("deterministic", int(deterministic))):
         parent = parent / ("{}_{}".format(key, value))
-    parent.mkdir(parents=True, exist_ok=True)
-    return tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d%H%M%S") + "_", dir=str(parent))
+    return reserve_timestamp_dir(parent)
 
 
 def save_config(args, directory):

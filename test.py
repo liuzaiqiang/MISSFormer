@@ -2,7 +2,7 @@ import argparse
 import logging
 import os
 from pathlib import Path
-from experiment_paths import DATA_ROOT, LIST_DIR, PRETRAINED_ROOT, PROJECT_DIR
+from experiment_paths import DATA_ROOT, LIST_DIR, PRETRAINED_ROOT, PROJECT_DIR, reserve_timestamp_dir
 import random
 import sys
 import numpy as np
@@ -147,12 +147,10 @@ if __name__ == "__main__":
         log_folder = str(Path(args.run_dir).expanduser().resolve())
         os.makedirs(log_folder, exist_ok=True)
     else:
-        import tempfile
         parent = Path(snapshot).parent / 'test_results'
         if str(Path(snapshot)).startswith(str(PRETRAINED_ROOT.parent) + os.sep):
             parent = PROJECT_DIR / 'test_results' / 'MISSFormer'
-        parent.mkdir(parents=True, exist_ok=True)
-        log_folder = tempfile.mkdtemp(prefix='test_', dir=str(parent))
+        log_folder = reserve_timestamp_dir(parent, prefix='test_Synapse_')
     logging.basicConfig(filename=log_folder + '/'+snapshot_name+".txt", level=logging.INFO, format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
     logging.getLogger().addHandler(logging.StreamHandler(sys.stdout))
     logging.info(str(args))

@@ -68,11 +68,11 @@ for n in "${BATCH_SIZE}" "${MAX_EPOCHS}"; do [[ "${n}" =~ ^[1-9][0-9]*$ ]] || { 
 DATA_ROOT="$(realpath "${DATA_ROOT}")"
 
 # 使用核心超参数拼接目录；每次任务再使用唯一运行目录，避免覆盖历史权重。
-# 为本次任务生成可追踪的运行标识，包含数据集、时间、当前进程号和随机数。这个标识用于日志和后台进程环境；实际输出目录还使用原子创建的随机后缀，防止同一秒并发启动覆盖旧实验。
-RUN_ID="train_Synapse_$(date +%F_%H%M%S)_$$_${RANDOM}"
+# 训练目录最后一级为服务器本地时间戳 YYYYMMDDHHMMSS；日志与运行标识使用同一时间戳，不再追加随机数或PID。
 mkdir -p "${PROJECT_DIR}/logs"
 RUN_DIR="$("${PYTHON_BIN}" "${PROJECT_DIR}/experiment_paths.py" "${OUTPUT_ROOT}" "${IMG_SIZE}" "${BATCH_SIZE}" "${MAX_EPOCHS}" "${BASE_LR}" "${SEED}" "${DETERMINISTIC}")"
 RUN_DIR="$(realpath "${RUN_DIR}")"
+RUN_ID="train_Synapse_$(basename "${RUN_DIR}")"
 # 后台输出日志记录参数、命令、Python 标准输出和错误栈。训练总日志位于项目根目录 logs；测试总日志位于独立测试目录。关闭 Xshell 不影响普通 nohup 任务输出日志，除非服务器本身停止任务。
 LOG_FILE="${PROJECT_DIR}/logs/train_Synapse_MISSFormer_imgSize_${IMG_SIZE}_bs_${BATCH_SIZE}_lr_${BASE_LR}_maxepo_${MAX_EPOCHS}_seed_${SEED}_$(basename "${RUN_DIR}").log"
 # 保存后台 Python 进程编号的独立文件。它只记录启动时的进程身份，不证明任务仍在运行；停止任务前应核对 ps 输出以及对应命令和运行目录，避免因系统复用 PID 误杀其他科研任务。

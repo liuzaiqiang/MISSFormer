@@ -6,7 +6,7 @@
 - 指定数据：`DATA_ROOT=/公共目录/data/Synapse bash sh/start_train_synapse.sh`。
 - 测试：`CKPT=/实际实验目录/epoch_399.pth bash sh/start_test_synapse.sh`。
 - 默认共享测试权重：上四级/pretrained_pth/MISSFormer/missformer_synapse.pth，需要真实存在。
-- 训练产物：model_pth/Synapse/dataset_Synapse/model_MISSFormer/img_224/batch_24/epochs_400/lr_0.05/seed_1234/deterministic_1/时间随机目录。
+- 训练产物：model_pth/Synapse/dataset_Synapse/model_MISSFormer/img_224/batch_24/epochs_400/lr_0.05/seed_1234/deterministic_1/YYYYMMDDHHMMSS。
 - 无独立验证入口，保留作者18/12划分；新增test_vol在线TopN评估，不能将末轮权重称为best。
 - 暂无ACDC、ColonDB入口，不提供虚假的启动命令。
 - 使用 `bash -n sh/install_MISSFormer.sh`、`bash -n sh/start_train_synapse.sh`、`bash -n sh/start_test_synapse.sh` 检查语法。
@@ -36,6 +36,8 @@
 
 CONTINUE_ON_ERROR=0（默认）训练、测试或启动失败即停止；1则继续，最终退出状态仍为失败。RUN_PURPOSE 可填写实验目的。Conda路径、模型超参数及TopN参数仍由原训练脚本提供，测试继承实际配置。允许重复seed，保留输入顺序，每次重复运行均独立保存权重、日志和榜单；拒绝非法seed及其他数据集。CUDA_VISIBLE_DEVICES 必须是单个非负整数GPU编号，默认0。Linux flock（util-linux）保护同一项目目录下同一GPU的队列，第二条同GPU队列失败退出75；不同GPU可并行。同一项目之外的任务、单次手动启动器不受此队列锁限制。
 
-队列日志目录 logs/seed_queue_synapse_时间_随机后缀/ 包含 queue.log、queue.pid、status、results.tsv。results.tsv 包含训练/测试目录、日志、选中权重、执行阶段及退出码。核对PID身份后 kill -TERM 队列PID，可向当前训练或测试转发TERM并停止后续种子。队列PID并不代表GPU仍在运行，需核查状态。训练和测试仍各自保存PID及独立日志。
+队列日志目录 logs/seed_queue_synapse_gpu_GPU编号_YYYYMMDDHHMMSS/ 包含 queue.log、queue.pid、status、results.tsv。results.tsv 包含训练/测试目录、日志、选中权重、执行阶段及退出码。核对PID身份后 kill -TERM 队列PID，可向当前训练或测试转发TERM并停止后续种子。队列PID并不代表GPU仍在运行，需核查状态。训练和测试仍各自保存PID及独立日志。
 
 验收：在本地以模拟nohup子进程运行 bash -n 与七组调度测试，验证三个种子严格 train-start/train-end/test-start/test-end 顺序、测试失败停止、启动失败继续、仅训练模式、同GPU队列互斥、测试时TERM停止、非法种子拒绝。模拟训练/测试未使用真实PyTorch、Conda、GPU或病例。正式运行前仍需服务器验收。ranked模式未单独运行验证。
+
+训练、独立测试、队列目录均使用服务器本地时间精确到秒（YYYYMMDDHHMMSS），不再使用随机后缀。训练目录和训练日志共享同一个时间戳。重复seed串行运行时，各次训练开始时间不同；极端情况下同一秒创建完全相同的目录会直接报错而非覆盖已有结果。GPU编号仅用于区分不同GPU的队列。
