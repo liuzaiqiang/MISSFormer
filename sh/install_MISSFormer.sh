@@ -7,9 +7,10 @@ SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SO
 PROJECT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
 # 环境名可覆盖，但不得覆盖已有环境。
 # 独立环境名称，默认 MISSFormer。检测已有同名环境时立即退出，不自动覆盖、删除或污染原有训练环境。若修改名称，训练测试脚本的 CONDA_ENV_NAME 也需要对应设置。
-ENV_NAME="${ENV_NAME:-MISSFormer}"
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/MISSFormer}"
 # 可以手动指定已安装的 Conda base 路径；默认自动检测。
-CONDA_BASE="${CONDA_BASE:-}"
+
 # 官方 README 的版本；配套 torchvision 与 CUDA 构建严格匹配。
 # 作者公开README指定Python3.6.13，因此优先选择该版本。Python3.6已经停止维护，旧包可能因镜像或系统兼容性安装失败，不能直接把更高版本当作等价复现。
 PYTHON_VERSION="${PYTHON_VERSION:-3.6.13}"
@@ -37,14 +38,14 @@ trap 's=$?; echo "[FAILED] line=$LINENO exit=$s"; exit "$s"' ERR
 if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
 source "${CONDA_BASE}/etc/profile.d/conda.sh"
 # 拒绝覆盖已有环境；此处只检测名称，不删除任何文件。
-if conda env list --json | "${CONDA_BASE}/bin/python" -c 'import json,sys,os; sys.exit(0 if any(os.path.basename(p)==sys.argv[1] for p in json.load(sys.stdin)["envs"]) else 1)' "${ENV_NAME}"; then
-  echo "[ERROR] Environment already exists: ${ENV_NAME}"; exit 1
+if [[ -e "${CONDA_ENV_PREFIX}" ]]; then
+  echo "[ERROR] Environment prefix already exists: ${CONDA_ENV_PREFIX}"; exit 1
 fi
 command -v nvidia-smi
 nvidia-smi --query-gpu=name,driver_version --format=csv
 echo '[STEP 1] Create environment'
-conda create -y -n "${ENV_NAME}" "python=${PYTHON_VERSION}" pip
-conda activate "${ENV_NAME}"
+conda create -y --prefix "${CONDA_ENV_PREFIX}" "python=${PYTHON_VERSION}" pip
+conda activate "${CONDA_ENV_PREFIX}"
 unset PYTHONPATH PYTHONHOME
 export PYTHONNOUSERSITE=1
 export MPLBACKEND=Agg
@@ -78,4 +79,4 @@ for index in range(torch.cuda.device_count()):
 PY
 python -m pip freeze > "${RUN_LOG_DIR}/pip-freeze.txt"
 conda list --explicit > "${RUN_LOG_DIR}/conda-explicit.txt"
-echo '[INSTALL SUCCESS] conda activate MISSFormer'
+echo "[INSTALL SUCCESS] conda activate ${CONDA_ENV_PREFIX}"

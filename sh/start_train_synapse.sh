@@ -11,22 +11,31 @@ cd "${PROJECT_DIR}"
 # 数据集根目录默认指向公共 Synapse 文件夹，训练或测试 Python 入口会在其下自动拼接相应子目录。显式设置时应传入 Synapse 根目录而不是 train_npz 或 test_vol_h5，避免重复拼接。不会复制或修改公共数据。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
 # 默认使用已激活的 Python 环境，也可显式指定解释器绝对路径。
-# CONDA_BASE 可指定服务器已有 base；默认由 conda info --base 检测。
-# CONDA_ENV_NAME 指向独立 MISSFormer 环境，避免误用 EMCAD 的依赖。
-# 安装脚本创建的独立环境默认名为 MISSFormer。若服务器上环境名称不同，可在调用时设置 CONDA_ENV_NAME；若已明确设置 PYTHON_BIN，则不自动激活环境，由调用者自行确保 Python 和依赖版本正确。
-CONDA_ENV_NAME="${CONDA_ENV_NAME:-MISSFormer}"
-# 该变量用于定位已有 Conda base，而非新环境的路径；默认通过 conda info --base 自动取得。如果服务器没有初始化 conda shell，需要先将 CONDA_BASE 指向已有安装目录，以便 source 其 etc/profile.d/conda.sh 文件。
-CONDA_BASE="${CONDA_BASE:-}"
-if [[ -z "${PYTHON_BIN:-}" ]]; then
-  if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
-  source "${CONDA_BASE}/etc/profile.d/conda.sh"
-  conda activate "${CONDA_ENV_NAME}"
-fi
-# Python 解释器必须来自已安装的 MISSFormer 环境。如果显式覆盖为其他绝对路径，就绕过自动激活逻辑。-u 由下方命令添加，使 stdout 和 stderr 尽量实时进入后台日志，便于远程监控。
-PYTHON_BIN="${PYTHON_BIN:-python}"
+# 两个服务器配置独立设置：base 定位 conda.sh，PREFIX 定位完整虚拟环境。
+# 允许在脚本顶部修改默认值，或者运行时通过环境变量覆盖；默认对应本模型，不使用 transunet 环境。
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/MISSFormer}"
+[[ -r "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "[ERROR] Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 1; }
+[[ -d "${CONDA_ENV_PREFIX}/conda-meta" ]] || { echo "[ERROR] Invalid CONDA_ENV_PREFIX: ${CONDA_ENV_PREFIX}" >&2; exit 1; }
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV_PREFIX}"
+PYTHON_BIN="${CONDA_ENV_PREFIX}/bin/python"
+[[ -x "${PYTHON_BIN}" ]] || { echo "[ERROR] Missing environment Python: ${PYTHON_BIN}" >&2; exit 1; }
+echo "[INFO] CONDA_BASE=${CONDA_BASE} CONDA_ENV_PREFIX=${CONDA_ENV_PREFIX}"
+
 # 以下保留当前 train.py 的默认配置；当前 Python 入口硬编码 GPU 0。
 # SEED 固定随机初始化和采样过程；不同种子需要独立记录，不能按测试集最优值挑选。
 SEED="${SEED:-1234}"
+# TopN 开关：1=每轮Dice筛选+候选完整测试；0=每轮Dice筛选并只保存best.pth。
+SYNAPSE_TOPK_ENABLED="${SYNAPSE_TOPK_ENABLED:-1}"
+# 榜单最大容量。满榜后必须严格超过最低Dice；被淘汰的权重删除，但历史指标保留。
+SYNAPSE_TOPK_SIZE="${SYNAPSE_TOPK_SIZE:-6}"
+# 入榜门槛为百分数（84.10表示84.10%）；默认0不把EMCAD的门槛强加给MISSFormer。
+SYNAPSE_TOPK_DICE_THRESHOLD="${SYNAPSE_TOPK_DICE_THRESHOLD:-0}"
+# 1额外保留固定末轮权重用于原作者协议；0严格仅保留榜单或best.pth。
+SYNAPSE_SAVE_FINAL="${SYNAPSE_SAVE_FINAL:-1}"
+# 完整测试病例目录：默认公共数据根下test_vol_h5，允许独立覆盖。
+VOLUME_PATH="${VOLUME_PATH:-${DATA_ROOT}/test_vol_h5}"
 # IMG_SIZE=224 对应桥接层硬编码的 56/28/14/7 尺寸；不能直接设成352。
 IMG_SIZE="${IMG_SIZE:-224}"
 # BATCH_SIZE 是单卡每次更新的切片数；默认24保留作者设置，显存不足时显式调整并记录。
@@ -48,6 +57,8 @@ export CUDA_VISIBLE_DEVICES
 command -v "${PYTHON_BIN}" >/dev/null
 command -v nohup >/dev/null
 [[ -d "${DATA_ROOT}/train_npz" ]] || { echo "[ERROR] Missing: ${DATA_ROOT}/train_npz" >&2; exit 1; }
+[[ -d "${VOLUME_PATH}" && -s lists/lists_Synapse/test_vol.txt ]] || { echo "[ERROR] Missing full test_vol data/list" >&2; exit 1; }
+"${PYTHON_BIN}" -c 'from synapse_candidate_selection import validate_topk_config; import sys; validate_topk_config(int(sys.argv[1]),int(sys.argv[2]),float(sys.argv[3])); assert sys.argv[4] in ("0","1")' "${SYNAPSE_TOPK_ENABLED}" "${SYNAPSE_TOPK_SIZE}" "${SYNAPSE_TOPK_DICE_THRESHOLD}" "${SYNAPSE_SAVE_FINAL}"
 [[ -s lists/lists_Synapse/train.txt ]] || { echo "[ERROR] Missing train.txt" >&2; exit 1; }
 for n in "${BATCH_SIZE}" "${MAX_EPOCHS}"; do [[ "${n}" =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] Invalid positive integer: ${n}" >&2; exit 1; }; done
 [[ "${IMG_SIZE}" == 224 ]] || { echo "[ERROR] Only 224 is exposed until other sizes are audited" >&2; exit 1; }
@@ -69,7 +80,7 @@ PID_FILE="${RUN_DIR}/train.pid"
 
 # 输出命令及配置；原作者的 trainer 仍在 RUN_DIR 写入 log.txt 和 checkpoint。
 # Bash 数组用于构造实际执行命令，每个选项和值保持独立元素，避免路径中有空格时发生意外拆分。参数通过数组展开传给 Python，不能在 Shell 里声明后就认为已经生效，仍应检查 Python 解析逻辑与最终日志。
-CMD=("${PYTHON_BIN}" -u train.py --dataset Synapse --root_path "${DATA_ROOT}" --output_dir "${OUTPUT_ROOT}" --run_dir "${RUN_DIR}" --num_classes 9 --n_gpu 1 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
+CMD=("${PYTHON_BIN}" -u train.py --dataset Synapse --root_path "${DATA_ROOT}" --volume_path "${VOLUME_PATH}" --synapse_topk_enabled "${SYNAPSE_TOPK_ENABLED}" --synapse_topk_size "${SYNAPSE_TOPK_SIZE}" --synapse_topk_dice_threshold "${SYNAPSE_TOPK_DICE_THRESHOLD}" --synapse_save_final "${SYNAPSE_SAVE_FINAL}" --output_dir "${OUTPUT_ROOT}" --run_dir "${RUN_DIR}" --num_classes 9 --n_gpu 1 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
 { printf 'RUN_DIR=%s\n' "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"
 
 # nohup 忽略终端挂断，关闭标准输入，合并标准输出和错误，保存真实 Python 进程 PID。

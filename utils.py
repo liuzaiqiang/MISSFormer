@@ -63,7 +63,7 @@ def calculate_metric_percase(pred, gt):
 
 
 # 测试使用二维网络处理三维病例：逐切片将图像缩放到请求尺寸，归一化后进行前向及类别argmax，再以最近邻恢复离散掩膜到原切片尺寸，填入同一预测体。随后在完整病例体上逐类别计算Dice和HD95，因此不是简单平均每张二维切片的Dice。输出NIfTI目前采用作者提供的名义 spacing 而非原始医学空间元数据，不能当作真实临床物理坐标。保存的预测必须和参与指标计算的掩膜一致。当前代码没有PNG着色、误差图或EMCAD配色实现，不应宣称已具备这些功能。
-def test_single_volume(image, label, net, classes, patch_size=[256, 256], test_save_path=None, case=None, z_spacing=1):
+def test_single_volume(image, label, net, classes, patch_size=[256, 256], test_save_path=None, case=None, z_spacing=1, metrics_mode='legacy'):
     image, label = image.squeeze(0).cpu().detach().numpy(), label.squeeze(0).cpu().detach().numpy()
     if len(image.shape) == 3:
         prediction = np.zeros_like(label)
@@ -96,9 +96,25 @@ def test_single_volume(image, label, net, classes, patch_size=[256, 256], test_s
         with torch.no_grad():
             out = torch.argmax(torch.softmax(net(input), dim=1), dim=1).squeeze(0)
             prediction = out.cpu().detach().numpy()
+    # 两次评估共用完全相同的 MISSFormer 推理与归一化。仅指标计算路径不同。
+    if metrics_mode not in ('legacy', 'dice', 'full'):
+        raise ValueError('invalid metrics_mode')
     metric_list = []
     for i in range(1, classes):
-        metric_list.append(calculate_metric_percase(prediction == i, label == i))
+        pred_i, gt_i = prediction == i, label == i
+        if metrics_mode == 'legacy':
+            metric_list.append(calculate_metric_percase(pred_i, gt_i))
+        elif pred_i.any() and gt_i.any():
+            dice = metric.binary.dc(pred_i, gt_i)
+            if metrics_mode == 'dice':
+                metric_list.append(dice)
+            else:
+                metric_list.append((dice, metric.binary.hd95(pred_i, gt_i),
+                                    metric.binary.jc(pred_i, gt_i), metric.binary.assd(pred_i, gt_i)))
+        else:
+            # 与 EMCAD 和 MISSFormer 原历史空类规则一致，注意纯假阳性被记为1的局限。
+            score = int(pred_i.any() and not gt_i.any())
+            metric_list.append(score if metrics_mode == 'dice' else (score, 0, score, 0))
 
     if test_save_path is not None:
         img_itk = sitk.GetImageFromArray(image.astype(np.float32))

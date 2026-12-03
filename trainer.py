@@ -15,6 +15,7 @@ from tqdm import tqdm
 from utils import DiceLoss
 from torchvision import transforms
 from utils import test_single_volume
+from synapse_online_eval import OnlineTopN, atomic_checkpoint
 from torch.nn import functional as F
 
 def trainer_synapse(args, model, snapshot_path):
@@ -59,8 +60,10 @@ def trainer_synapse(args, model, snapshot_path):
     max_iterations = args.max_epochs * len(trainloader)  # max_epoch = max_iterations // len(trainloader) + 1
     logging.info("{} iterations per epoch. {} max iterations ".format(len(trainloader), max_iterations))
     best_performance = 0.0
+    online = OnlineTopN(args, snapshot_path)
     iterator = tqdm(range(max_epoch), ncols=70)
     for epoch_num in iterator:
+        model.train()
         for i_batch, sampled_batch in enumerate(trainloader):
             image_batch, label_batch = sampled_batch['image'], sampled_batch['label']
             # print("data shape---------", image_batch.shape, label_batch.shape)
@@ -98,18 +101,15 @@ def trainer_synapse(args, model, snapshot_path):
                 labs = label_batch[sample_index, ...].unsqueeze(0) * 50
                 writer.add_image('train/GroundTruth', labs, iter_num)
 
-        save_interval = 50  # int(max_epoch/6)
-        if epoch_num > int(max_epoch / 2) and (epoch_num + 1) % save_interval == 0:
-            save_mode_path = os.path.join(snapshot_path, 'epoch_' + str(epoch_num) + '.pth')
-            torch.save(model.state_dict(), save_mode_path)
-            logging.info("save model to {}".format(save_mode_path))
+        # 训练 batch 全部完成后，单独执行只读 test_vol 观察；任何指标都不参与优化器或学习率。
+        online.after_epoch(model, epoch_num + 1)
 
-        if epoch_num >= max_epoch - 1:
-            save_mode_path = os.path.join(snapshot_path, 'epoch_' + str(epoch_num) + '.pth')
-            torch.save(model.state_dict(), save_mode_path)
-            logging.info("save model to {}".format(save_mode_path))
-            iterator.close()
-            break
+        # 固定末轮权重用于原作者复现协议，独立于动态榜单；保留作者原有零基 epoch 文件名。
+        if epoch_num == max_epoch - 1 and args.synapse_save_final:
+            final_path = os.path.join(snapshot_path, 'epoch_' + str(epoch_num) + '.pth')
+            atomic_checkpoint(model, final_path)
+            logging.info("Saved fixed final checkpoint: %s", final_path)
 
+    online.summarize()
     writer.close()
     return "Training Finished!"

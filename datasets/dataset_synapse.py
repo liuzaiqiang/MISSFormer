@@ -85,18 +85,20 @@ class Synapse_dataset(Dataset):
         self.data_dir = base_dir
         self.img_size = img_size
 
-        self.img_aug = iaa.SomeOf((0,4),[
-            iaa.Flipud(0.5, name="Flipud"),
-            iaa.Fliplr(0.5, name="Fliplr"),
-            iaa.AdditiveGaussianNoise(scale=0.005 * 255),
-            iaa.GaussianBlur(sigma=(1.0)),
-            iaa.LinearContrast((0.5, 1.5), per_channel=0.5),
-            iaa.Affine(scale={"x": (0.5, 2), "y": (0.5, 2)}),
-            iaa.Affine(rotate=(-40, 40)),
-            iaa.Affine(shear=(-16, 16)),
-            iaa.PiecewiseAffine(scale=(0.008, 0.03)),
-            iaa.Affine(translate_percent={"x": (-0.2, 0.2), "y": (-0.2, 0.2)})
-        ], random_order=True)
+        # 测试病例不构造训练增强器，避免消耗 imgaug 的随机状态。
+        if self.split == 'train':
+            self.img_aug = iaa.SomeOf((0,4),[
+                iaa.Flipud(0.5, name="Flipud"),
+                iaa.Fliplr(0.5, name="Fliplr"),
+                iaa.AdditiveGaussianNoise(scale=0.005 * 255),
+                iaa.GaussianBlur(sigma=(1.0)),
+                iaa.LinearContrast((0.5, 1.5), per_channel=0.5),
+                iaa.Affine(scale={"x": (0.5, 2), "y": (0.5, 2)}),
+                iaa.Affine(rotate=(-40, 40)),
+                iaa.Affine(shear=(-16, 16)),
+                iaa.PiecewiseAffine(scale=(0.008, 0.03)),
+                iaa.Affine(translate_percent={"x": (-0.2, 0.2), "y": (-0.2, 0.2)})
+            ], random_order=True)
 
         
 

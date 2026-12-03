@@ -8,19 +8,18 @@ cd "${PROJECT_DIR}"
 # 公共数据根目录：test.py 会自行追加 test_vol_h5。
 # 数据集根目录默认指向公共 Synapse 文件夹，训练或测试 Python 入口会在其下自动拼接相应子目录。显式设置时应传入 Synapse 根目录而不是 train_npz 或 test_vol_h5，避免重复拼接。不会复制或修改公共数据。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
-# CONDA_BASE 可指定服务器已有 base；默认由 conda info --base 检测。
-# CONDA_ENV_NAME 指向独立 MISSFormer 环境，避免误用 EMCAD 的依赖。
-# 安装脚本创建的独立环境默认名为 MISSFormer。若服务器上环境名称不同，可在调用时设置 CONDA_ENV_NAME；若已明确设置 PYTHON_BIN，则不自动激活环境，由调用者自行确保 Python 和依赖版本正确。
-CONDA_ENV_NAME="${CONDA_ENV_NAME:-MISSFormer}"
-# 该变量用于定位已有 Conda base，而非新环境的路径；默认通过 conda info --base 自动取得。如果服务器没有初始化 conda shell，需要先将 CONDA_BASE 指向已有安装目录，以便 source 其 etc/profile.d/conda.sh 文件。
-CONDA_BASE="${CONDA_BASE:-}"
-if [[ -z "${PYTHON_BIN:-}" ]]; then
-  if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
-  source "${CONDA_BASE}/etc/profile.d/conda.sh"
-  conda activate "${CONDA_ENV_NAME}"
-fi
-# Python 解释器必须来自已安装的 MISSFormer 环境。如果显式覆盖为其他绝对路径，就绕过自动激活逻辑。-u 由下方命令添加，使 stdout 和 stderr 尽量实时进入后台日志，便于远程监控。
-PYTHON_BIN="${PYTHON_BIN:-python}"
+# 两个服务器配置独立设置：base 定位 conda.sh，PREFIX 定位完整虚拟环境。
+# 允许在脚本顶部修改默认值，或者运行时通过环境变量覆盖；默认对应本模型，不使用 transunet 环境。
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/MISSFormer}"
+[[ -r "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "[ERROR] Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 1; }
+[[ -d "${CONDA_ENV_PREFIX}/conda-meta" ]] || { echo "[ERROR] Invalid CONDA_ENV_PREFIX: ${CONDA_ENV_PREFIX}" >&2; exit 1; }
+source "${CONDA_BASE}/etc/profile.d/conda.sh"
+conda activate "${CONDA_ENV_PREFIX}"
+PYTHON_BIN="${CONDA_ENV_PREFIX}/bin/python"
+[[ -x "${PYTHON_BIN}" ]] || { echo "[ERROR] Missing environment Python: ${PYTHON_BIN}" >&2; exit 1; }
+echo "[INFO] CONDA_BASE=${CONDA_BASE} CONDA_ENV_PREFIX=${CONDA_ENV_PREFIX}"
+
 # 默认测试权重从项目上四级共享 pretrained_pth/MISSFormer 读取；训练完成后显式 CKPT 指定权重更可靠。
 # 测试权重为完整分割 state_dict，不是任意编码器权重。默认共享文件名仅是工程约定，需要实际存在；正式实验应显式提供本次训练的 checkpoint 文件，以避免误测其他实验。加载采用 strict=True，不跳过不匹配参数。
 CKPT="${CKPT:-${PROJECT_DIR}/../../../../pretrained_pth/MISSFormer/missformer_synapse.pth}"

@@ -128,6 +128,8 @@ if __name__ == "__main__":
     elif args.output_dir:
         snapshot = os.path.join(args.output_dir, 'best_model.pth')
         if not os.path.isfile(snapshot):
+            snapshot = os.path.join(args.output_dir, 'best.pth')
+        if not os.path.isfile(snapshot):
             snapshot = os.path.join(args.output_dir, 'epoch_'+str(args.max_epochs-1)+'.pth')
     else:
         snapshot = str(PRETRAINED_ROOT / 'missformer_synapse.pth')

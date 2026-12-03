@@ -3,6 +3,7 @@ import logging
 import os
 from pathlib import Path
 from experiment_paths import DATA_ROOT, LIST_DIR, OUTPUT_ROOT, effective_lr, reserve_run_dir, save_config
+from synapse_candidate_selection import validate_topk_config
 import random
 import numpy as np
 import torch
@@ -25,6 +26,11 @@ parser.add_argument('--num_classes', type=int,
                     default=9, help='output channel of network')
 parser.add_argument('--output_dir', type=str, 
                     default=str(OUTPUT_ROOT),help='output dir')                   
+parser.add_argument('--volume_path', default=str(DATA_ROOT / 'test_vol_h5'), help='12-case H5 observation directory')
+parser.add_argument('--synapse_topk_enabled', type=int, choices=[0,1], default=1)
+parser.add_argument('--synapse_topk_size', type=int, default=6)
+parser.add_argument('--synapse_topk_dice_threshold', type=float, default=0.0, help='inclusive Dice percentage; 0 avoids assuming EMCAD threshold transfers')
+parser.add_argument('--synapse_save_final', type=int, choices=[0,1], default=1, help='save fixed final epoch for original protocol in addition to ranking')
 parser.add_argument('--run_dir', default=None, help='existing reserved experiment directory from launcher')
 parser.add_argument('--max_iterations', type=int,
                     default=90000, help='maximum epoch number to train')
@@ -107,6 +113,18 @@ if __name__ == "__main__":
     args.list_dir = str(Path(args.list_dir).expanduser().resolve())
     if not Path(args.root_path).is_dir() or not (Path(args.list_dir) / 'train.txt').is_file():
         raise FileNotFoundError('Missing train directory or train.txt: {}, {}'.format(args.root_path, args.list_dir))
+    validate_topk_config(args.synapse_topk_enabled, args.synapse_topk_size, args.synapse_topk_dice_threshold)
+    args.volume_path = str(Path(args.volume_path).expanduser().resolve())
+    test_list = Path(args.list_dir) / 'test_vol.txt'
+    if not Path(args.volume_path).is_dir() or not test_list.is_file():
+        raise FileNotFoundError('Missing test_vol_h5 or test_vol.txt')
+    test_cases = [x.strip() for x in test_list.read_text().splitlines() if x.strip()]
+    train_cases = {x.strip().split('_slice')[0] for x in (Path(args.list_dir) / 'train.txt').read_text().splitlines() if x.strip()}
+    if len(test_cases) != 12 or len(set(test_cases)) != 12 or set(test_cases) & train_cases:
+        raise ValueError('Expected 12 unique test cases, disjoint from training cases')
+    for case in test_cases:
+        if not (Path(args.volume_path) / (case + '.npy.h5')).is_file():
+            raise FileNotFoundError('Missing test volume: ' + case)
     if args.run_dir is None:
         args.output_dir = reserve_run_dir(args.output_dir, args.img_size, args.batch_size, args.max_epochs, args.base_lr, args.seed, args.deterministic)
     else:
