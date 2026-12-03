@@ -1,4 +1,6 @@
 import os
+import multiprocessing
+from file_load_audit import audited_read, file_event
 import random
 import h5py
 import numpy as np
@@ -80,8 +82,17 @@ class Synapse_dataset(Dataset):
         self.norm_y_transform = norm_y_transform
         self.split = split
         # 文件列表一次性读取后立即释放文件句柄，避免长期持有不必要的资源。
-        with open(os.path.join(list_dir, self.split+'.txt'), encoding='utf-8') as list_file:
-            self.sample_list = list_file.readlines()
+        list_path = os.path.join(list_dir, self.split+'.txt')
+        with audited_read('split_list', list_path):
+            with open(list_path, encoding='utf-8') as list_file:
+                self.sample_list = list_file.readlines()
+        # 同一训练Dataset跨epoch重建worker时，共享标志仍保留；按文件名而非worker去重。
+        self._audit_indices = {}
+        for sample_name in self.sample_list:
+            name = sample_name.strip('\n')
+            if name not in self._audit_indices:
+                self._audit_indices[name] = len(self._audit_indices)
+        self._audit_flags = multiprocessing.Array('b', len(self._audit_indices)) if self.split == 'train' else None
         self.data_dir = base_dir
         self.img_size = img_size
 
@@ -110,8 +121,18 @@ class Synapse_dataset(Dataset):
             slice_name = self.sample_list[idx].strip('\n')
             data_path = os.path.join(self.data_dir, slice_name+'.npz')
             # NPZ 是压缩容器，数组实体读取完成后即可关闭文件，不改变原增强算法。
-            with np.load(data_path) as data:
-                image, label = data['image'], data['label']
+            try:
+                with np.load(data_path) as data:
+                    image, label = data['image'], data['label']
+            except Exception as exc:
+                file_event('FAILED', 'train_npz', data_path, error_type=type(exc).__name__, error=str(exc))
+                raise
+            audit_index = self._audit_indices[slice_name]
+            if not self._audit_flags[audit_index]:
+                with self._audit_flags.get_lock():
+                    if not self._audit_flags[audit_index]:
+                        file_event('SUCCESS', 'train_npz', data_path, image_shape=list(image.shape), label_shape=list(label.shape))
+                        self._audit_flags[audit_index] = 1
             image,label = augment_seg(self.img_aug, image, label)
             x, y = image.shape
             if x != self.img_size or y != self.img_size:
@@ -122,8 +143,9 @@ class Synapse_dataset(Dataset):
             vol_name = self.sample_list[idx].strip('\n')
             filepath = self.data_dir + "/{}.npy.h5".format(vol_name)
             # 通过上下文管理器及时关闭每个三维病例文件；切片推理使用已读取的独立数组。
-            with h5py.File(filepath, 'r') as data:
-                image, label = data['image'][:], data['label'][:]
+            with audited_read('test_h5', filepath):
+                with h5py.File(filepath, 'r') as data:
+                    image, label = data['image'][:], data['label'][:]
         
         
 

@@ -541,7 +541,9 @@ class SegFormer(nn.Module):
 
     def init_weights(self, pretrained: str = None) -> None:
         if pretrained:
-            self.backbone.load_state_dict(torch.load(pretrained, map_location='cpu'), strict=False)
+            # 仅该备用SegFormer入口显式请求预训练时执行；保持原strict=False语义并记录不匹配键。
+            from file_load_audit import load_model_state
+            load_model_state(torch, self.backbone, pretrained, strict=False, kind='encoder_pretrained_weights')
         else:
             for m in self.modules():
                 if isinstance(m, nn.Linear):

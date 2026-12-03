@@ -5,6 +5,7 @@ from pathlib import Path
 from experiment_paths import DATA_ROOT, LIST_DIR, OUTPUT_ROOT, effective_lr, reserve_run_dir, save_config
 from synapse_candidate_selection import validate_topk_config
 from run_metadata import capture_startup
+from file_load_audit import configure_file_audit, audited_read, file_event
 import random
 import numpy as np
 import torch
@@ -112,20 +113,6 @@ if __name__ == "__main__":
 
     args.root_path = str(Path(args.root_path).expanduser().resolve())
     args.list_dir = str(Path(args.list_dir).expanduser().resolve())
-    if not Path(args.root_path).is_dir() or not (Path(args.list_dir) / 'train.txt').is_file():
-        raise FileNotFoundError('Missing train directory or train.txt: {}, {}'.format(args.root_path, args.list_dir))
-    validate_topk_config(args.synapse_topk_enabled, args.synapse_topk_size, args.synapse_topk_dice_threshold)
-    args.volume_path = str(Path(args.volume_path).expanduser().resolve())
-    test_list = Path(args.list_dir) / 'test_vol.txt'
-    if not Path(args.volume_path).is_dir() or not test_list.is_file():
-        raise FileNotFoundError('Missing test_vol_h5 or test_vol.txt')
-    test_cases = [x.strip() for x in test_list.read_text().splitlines() if x.strip()]
-    train_cases = {x.strip().split('_slice')[0] for x in (Path(args.list_dir) / 'train.txt').read_text().splitlines() if x.strip()}
-    if len(test_cases) != 12 or len(set(test_cases)) != 12 or set(test_cases) & train_cases:
-        raise ValueError('Expected 12 unique test cases, disjoint from training cases')
-    for case in test_cases:
-        if not (Path(args.volume_path) / (case + '.npy.h5')).is_file():
-            raise FileNotFoundError('Missing test volume: ' + case)
     if args.run_dir is None:
         args.output_dir = reserve_run_dir(args.output_dir, args.img_size, args.batch_size, args.max_epochs, args.base_lr, args.seed, args.deterministic)
     else:
@@ -133,11 +120,35 @@ if __name__ == "__main__":
         if not Path(args.output_dir).is_dir() or (Path(args.output_dir) / 'config.json').exists():
             raise ValueError('Reserved run directory missing or already used: ' + args.output_dir)
     args.run_dir = args.output_dir
+    configure_file_audit(args.output_dir)
+    if not Path(args.root_path).is_dir() or not (Path(args.list_dir) / 'train.txt').is_file():
+        missing = args.root_path if not Path(args.root_path).is_dir() else str(Path(args.list_dir) / 'train.txt')
+        file_event('FAILED', 'preflight', missing, error='Missing training directory or list')
+        raise FileNotFoundError('Missing train directory or train.txt: {}, {}'.format(args.root_path, args.list_dir))
+    validate_topk_config(args.synapse_topk_enabled, args.synapse_topk_size, args.synapse_topk_dice_threshold)
+    args.volume_path = str(Path(args.volume_path).expanduser().resolve())
+    test_list = Path(args.list_dir) / 'test_vol.txt'
+    if not Path(args.volume_path).is_dir() or not test_list.is_file():
+        missing = args.volume_path if not Path(args.volume_path).is_dir() else str(test_list)
+        file_event('FAILED', 'preflight', missing, error='Missing test volume directory or list')
+        raise FileNotFoundError('Missing test_vol_h5 or test_vol.txt')
+    with audited_read('split_list', test_list):
+        test_cases = [x.strip() for x in test_list.read_text().splitlines() if x.strip()]
+    train_list = Path(args.list_dir) / 'train.txt'
+    with audited_read('split_list', train_list):
+        train_cases = {x.strip().split('_slice')[0] for x in train_list.read_text().splitlines() if x.strip()}
+    if len(test_cases) != 12 or len(set(test_cases)) != 12 or set(test_cases) & train_cases:
+        raise ValueError('Expected 12 unique test cases, disjoint from training cases')
+    for case in test_cases:
+        if not (Path(args.volume_path) / (case + '.npy.h5')).is_file():
+            file_event('FAILED', 'preflight', Path(args.volume_path) / (case + '.npy.h5'), error='Missing test volume')
+            raise FileNotFoundError('Missing test volume: ' + case)
     save_config(args, args.output_dir)
     # 在创建网络前保存配置与环境，启动失败时也能追溯本次实验。
     capture_startup(args, args.output_dir, torch, 'train')
 
     # 实例化真实主模型，Synapse包含背景和八个前景器官，因此输出九个logits通道。逻辑cuda:0是CUDA_VISIBLE_DEVICES映射后的第一张可见显卡；不再在Python内部覆盖Shell指定的物理卡。主模型构造函数中的encoder_pretrained参数未参与读取，不额外引入预训练。
+    file_event('SKIPPED', 'pretrained_weights', reason='Original MISSFormer training does not load external pretrained weights; encoder_pretrained is unused')
     net = MISSFormer(num_classes=args.num_classes).cuda(0)
 
 

@@ -131,7 +131,12 @@ run_one_seed() {
   if [[ "${QUEUE_TEST_CHECKPOINT}" == final ]]; then
     SELECTED_CKPT="${TRAIN_DIR}/epoch_$((MAX_EPOCHS - 1)).pth"
   elif [[ "${SYNAPSE_TOPK_ENABLED}" == 1 ]]; then
-    SELECTED_CKPT="$("${PYTHON_BIN}" -c 'import json, os, sys; root=sys.argv[1]; entries=json.load(open(os.path.join(root,"synapse_topk_manifest.json")))["entries"]; assert entries,"empty TopN board"; name=entries[0]["checkpoint"]; assert os.path.basename(name)==name; print(os.path.join(root,name))' "${TRAIN_DIR}")"
+    MANIFEST="${TRAIN_DIR}/synapse_topk_manifest.json"
+    if SELECTED_CKPT="$("${PYTHON_BIN}" -c 'import json, os, sys; root=sys.argv[1]; entries=json.load(open(os.path.join(root,"synapse_topk_manifest.json")))["entries"]; assert entries,"empty TopN board"; name=entries[0]["checkpoint"]; assert os.path.basename(name)==name; print(os.path.join(root,name))' "${TRAIN_DIR}")"; then
+      echo "[FILE_LOAD] SUCCESS topk_manifest path=${MANIFEST}"
+    else
+      echo "[FILE_LOAD] FAILED topk_manifest path=${MANIFEST}" >&2; exit 4
+    fi
   else
     SELECTED_CKPT="${TRAIN_DIR}/best.pth"
   fi

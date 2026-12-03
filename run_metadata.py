@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from experiment_paths import PROJECT_DIR
+from file_load_audit import audited_read, file_event
 
 
 def write_json(directory, name, payload):
@@ -105,10 +106,12 @@ def capture_startup(args, directory, torch, phase, checkpoint=None):
     splits = {}
     for name in names:
         source = Path(args.list_dir) / name
-        raw = source.read_bytes()
+        with audited_read('split_list_snapshot', source):
+            raw = source.read_bytes()
+            decoded = raw.decode('utf-8')
         target = split_root / name
         target.write_bytes(raw)
-        rows = [line.strip() for line in raw.decode("utf-8").splitlines() if line.strip()]
+        rows = [line.strip() for line in decoded.splitlines() if line.strip()]
         cases = {line.split("_slice")[0] for line in rows} if name == "train.txt" else set(rows)
         splits[name] = {"source": str(source.resolve()), "snapshot": str(target.relative_to(directory)),
                         "sha256": hashlib.sha256(raw).hexdigest(), "entries": len(rows),
@@ -123,12 +126,14 @@ def capture_startup(args, directory, torch, phase, checkpoint=None):
         metadata["initialization"] = "original MISSFormer initialization; no external checkpoint loaded"
     if checkpoint is not None:
         checkpoint = Path(checkpoint).resolve()
-        metadata["checkpoint"] = {"path": str(checkpoint), "size_bytes": checkpoint.stat().st_size,
-                                  "sha256": sha256_file(checkpoint)}
+        with audited_read('checkpoint_fingerprint', checkpoint):
+            metadata["checkpoint"] = {"path": str(checkpoint), "size_bytes": checkpoint.stat().st_size,
+                                      "sha256": sha256_file(checkpoint)}
         original_config = checkpoint.parent / "config.json"
         if original_config.is_file():
             try:
-                source_config = json.loads(original_config.read_text(encoding="utf-8"))
+                with audited_read('source_train_config', original_config):
+                    source_config = json.loads(original_config.read_text(encoding="utf-8"))
                 write_json(directory, "source_train_config.json", source_config)
                 metadata["source_train_config"] = {"path": str(original_config),
                                                   "sha256": sha256_file(original_config),
@@ -137,6 +142,7 @@ def capture_startup(args, directory, torch, phase, checkpoint=None):
                 metadata["source_train_config"] = {"path": str(original_config), "error": str(exc)}
         else:
             metadata["source_train_config"] = None
+            file_event('SKIPPED', 'source_train_config', original_config, reason='Optional original training config not found')
         metadata["test_cli_note"] = "test CLI batch_size/base_lr/max_epochs are not proof of training hyperparameters; consult source_train_config"
     write_json(directory, "run_metadata.json", metadata)
     print("[RUN_CONFIG] " + json.dumps(vars(args), ensure_ascii=False, sort_keys=True, default=str), flush=True)

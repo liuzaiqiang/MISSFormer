@@ -17,6 +17,7 @@ from networks.MISSFormer import MISSFormer
 from trainer import trainer_synapse
 from experiment_paths import save_config
 from run_metadata import capture_startup, write_json, model_counts
+from file_load_audit import configure_file_audit, file_event, load_model_state
 
 
 parser = argparse.ArgumentParser()
@@ -146,8 +147,6 @@ if __name__ == "__main__":
     else:
         snapshot = str(PRETRAINED_ROOT / 'missformer_synapse.pth')
     snapshot = str(Path(snapshot).expanduser().resolve())
-    if not os.path.isfile(snapshot):
-        raise FileNotFoundError('MISSFormer checkpoint not found: ' + snapshot)
     snapshot_name = snapshot.split('/')[-1]
 
     if args.run_dir:
@@ -165,6 +164,10 @@ if __name__ == "__main__":
     args.test_save_dir = os.path.join(log_folder, 'predictions') if args.is_savenii else None
     if (Path(log_folder) / 'config.json').exists():
         raise ValueError('Test run directory already used: ' + log_folder)
+    configure_file_audit(log_folder)
+    if not os.path.isfile(snapshot):
+        file_event('FAILED', 'checkpoint', snapshot, error='Checkpoint does not exist')
+        raise FileNotFoundError('MISSFormer checkpoint not found: ' + snapshot)
     save_config(args, log_folder)
     capture_startup(args, log_folder, torch, 'test', checkpoint=snapshot)
     logging.basicConfig(filename=log_folder + '/'+snapshot_name+".txt", level=logging.INFO, format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
@@ -174,7 +177,7 @@ if __name__ == "__main__":
     logging.info(snapshot_name)
     net = MISSFormer(num_classes=args.num_classes).cuda(0)
     # 使用CPU映射反序列化完整模型权重，再复制到GPU实例的对应参数和缓冲区。strict=True检查缺失和多余键，并对尺寸不匹配抛出异常，避免使用部分加载的模型产生虚假测试结果。只加载来自可信来源的checkpoint，旧PyTorch的反序列化可能执行不可信内容。
-    msg = net.load_state_dict(torch.load(snapshot, map_location='cpu'), strict=True)
+    msg = load_model_state(torch, net, snapshot, strict=True, kind='checkpoint')
     print('MISSFormer checkpoint:', snapshot, msg)
     logging.info("MODEL_PARAMETERS %s", model_counts(net))
 

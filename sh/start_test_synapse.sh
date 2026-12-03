@@ -5,6 +5,12 @@ set -Eeuo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
 
+# 前置检查失败时还没有独立运行目录，统一追加到项目级预检日志。
+file_preflight_error() {
+  mkdir -p "${PROJECT_DIR}/logs"
+  printf '[%s] [FILE_LOAD] FAILED preflight path=%q reason=%s\n' "$(date --iso-8601=seconds)" "$1" "$2" | tee -a "${PROJECT_DIR}/logs/file_load_preflight.log" >&2
+}
+
 # 公共数据根目录：test.py 会自行追加 test_vol_h5。
 # 数据集根目录默认指向公共 Synapse 文件夹，训练或测试 Python 入口会在其下自动拼接相应子目录。显式设置时应传入 Synapse 根目录而不是 train_npz 或 test_vol_h5，避免重复拼接。不会复制或修改公共数据。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
@@ -14,10 +20,10 @@ VOLUME_PATH="${VOLUME_PATH:-${DATA_ROOT}/test_vol_h5}"
 # 允许在脚本顶部修改默认值，或者运行时通过环境变量覆盖；默认对应本模型，不使用 transunet 环境。
 CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
 CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-${CONDA_BASE}/envs/MISSFormer}"
-[[ -r "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { echo "[ERROR] Invalid CONDA_BASE: ${CONDA_BASE}" >&2; exit 1; }
-[[ -d "${CONDA_ENV_PREFIX}/conda-meta" ]] || { echo "[ERROR] Invalid CONDA_ENV_PREFIX: ${CONDA_ENV_PREFIX}" >&2; exit 1; }
-source "${CONDA_BASE}/etc/profile.d/conda.sh"
-conda activate "${CONDA_ENV_PREFIX}"
+[[ -r "${CONDA_BASE}/etc/profile.d/conda.sh" ]] || { file_preflight_error "${CONDA_BASE}/etc/profile.d/conda.sh" "Conda initialization file unavailable"; exit 1; }
+[[ -d "${CONDA_ENV_PREFIX}/conda-meta" ]] || { file_preflight_error "${CONDA_ENV_PREFIX}" "Conda environment unavailable"; exit 1; }
+source "${CONDA_BASE}/etc/profile.d/conda.sh" || { file_preflight_error "${CONDA_BASE}/etc/profile.d/conda.sh" "Conda source failed"; exit 1; }
+conda activate "${CONDA_ENV_PREFIX}" || { file_preflight_error "${CONDA_ENV_PREFIX}" "Conda activation failed"; exit 1; }
 PYTHON_BIN="${CONDA_ENV_PREFIX}/bin/python"
 [[ -x "${PYTHON_BIN}" ]] || { echo "[ERROR] Missing environment Python: ${PYTHON_BIN}" >&2; exit 1; }
 echo "[INFO] CONDA_BASE=${CONDA_BASE} CONDA_ENV_PREFIX=${CONDA_ENV_PREFIX}"
@@ -46,9 +52,9 @@ SAVE_NIFTI="${SAVE_NIFTI:-1}"
 
 command -v "${PYTHON_BIN}" >/dev/null
 command -v nohup >/dev/null
-[[ -n "${CKPT}" && -s "${CKPT}" && -f "${CKPT}" ]] || { echo "[ERROR] Set CKPT to an existing weight file" >&2; exit 1; }
-[[ -d "${VOLUME_PATH}" ]] || { echo "[ERROR] Missing: ${VOLUME_PATH}" >&2; exit 1; }
-[[ -s lists/lists_Synapse/test_vol.txt ]] || { echo "[ERROR] Missing test_vol.txt" >&2; exit 1; }
+[[ -n "${CKPT}" && -s "${CKPT}" && -f "${CKPT}" ]] || { file_preflight_error "${CKPT}" "Checkpoint missing, empty or not a regular file"; exit 1; }
+[[ -d "${VOLUME_PATH}" ]] || { file_preflight_error "${VOLUME_PATH}" "Test volume directory missing"; exit 1; }
+[[ -s lists/lists_Synapse/test_vol.txt ]] || { file_preflight_error "${PROJECT_DIR}/lists/lists_Synapse/test_vol.txt" "Test split list missing or empty"; exit 1; }
 [[ "${IMG_SIZE}" == 224 && "${SAVE_NIFTI}" =~ ^[01]$ && "${DETERMINISTIC}" =~ ^[01]$ ]] || { echo "[ERROR] Invalid input size or flag" >&2; exit 1; }
 [[ "${SEED}" =~ ^[0-9]+$ && "${BATCH_SIZE}" =~ ^[1-9][0-9]*$ && "${MAX_EPOCHS}" =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] Invalid numeric setting" >&2; exit 1; }
 "${PYTHON_BIN}" -c 'import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)' || { echo "[ERROR] CUDA unavailable" >&2; exit 1; }
@@ -86,6 +92,8 @@ export LAUNCH_LOG_FILE="${LOG_FILE}"
 {
   printf 'START_TIME=%s\n' "$(date --iso-8601=seconds)"
   printf 'DATASET=Synapse\nMODEL=MISSFormer\n'
+  printf '[FILE_LOAD] SUCCESS conda_source path=%q\n' "${CONDA_BASE}/etc/profile.d/conda.sh"
+  printf '[FILE_LOAD] SUCCESS conda_activate path=%q\n' "${CONDA_ENV_PREFIX}"
   for key in RUN_ID RUN_PURPOSE QUEUE_DIR PROJECT_DIR RUN_DIR LOG_FILE PID_FILE CONDA_BASE CONDA_ENV_PREFIX PYTHON_BIN CUDA_VISIBLE_DEVICES DATA_ROOT VOLUME_PATH CKPT TEST_OUTPUT_ROOT SEED IMG_SIZE BATCH_SIZE MAX_EPOCHS BASE_LR DETERMINISTIC SAVE_NIFTI; do
     printf '%s=%q\n' "${key}" "${!key-}"
   done

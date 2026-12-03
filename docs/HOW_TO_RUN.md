@@ -45,3 +45,7 @@ CONTINUE_ON_ERROR=0（默认）训练、测试或启动失败即停止；1则继
 ## 实验启动参数与日志溯源
 
 每次单独训练、测试以及队列内每个种子的训练/测试，都在原有时间戳目录中保存 launch_params.txt（Shell 启动参数、命令、PID、Conda、GPU、队列来源）、config.json（Python 最终解析参数）、run_metadata.json（Git commit/branch及已跟踪文件状态、Python/PyTorch/CUDA/cuDNN、依赖版本、GPU和驱动、实际数据划分信息）、data_split/（实际读取的清单快照及SHA256见metadata）。训练另有 training_details.json（真实SGD参数、损失权重、学习率调度、实际迭代数、数据增强、DataLoader和模型参数量）及 train_epoch_summary.csv（每轮按batch等权损失均值和训练耗时）。原有每轮Dice、TopN历史和TensorBoard均保留。测试记录 test_metrics.json（原有Dice/HD95逐病例及逐器官指标）、实际权重SHA256与 source_train_config.json（如权重旁有原训练配置）。测试CLI的学习率/训练轮数不代表生成该权重时实际使用的参数，应查看原训练配置。Git状态仅检查已跟踪文件，不保存源码补丁；清单哈希不等于完整数据集哈希。可选版本探测失败时记录不可用，不改变训练逻辑。未执行真实GPU验收。
+
+## 文件加载审计
+
+训练和独立测试目录新增 file_loads.log，记录 [FILE_LOAD] 事件（时间、角色、绝对路径、PID、状态及异常）。Shell后台运行日志也会收到这些事件；Conda初始化与激活成功记录在 launch_params.txt，启动前缺文件等错误追加到 logs/file_load_preflight.log。SUCCESS 表示实际读取/解析已完成，权重必须成功反序列化并应用 state_dict 才算成功；strict=False 的备用SegFormer入口保留原匹配规则并输出缺失/多余键。主MISSFormer训练不加载外部预训练权重，明确记录 SKIPPED，不改变原初始化。训练NPZ每个文件首次读出image/label后记录一次，共享标志在同一Dataset的多worker和多epoch之间去重；test_vol H5在每个训练进程首次读出时记录，后续评估不重复刷屏。重复读失败每次报告并原样抛异常。配置快照读取、权重指纹读取与实际权重应用分开记录，避免把文件存在或哈希成功误报为模型加载成功。队列的ranked模式记录榜单解析状态。新种子/新运行重新独立记录。未执行真实GPU和多worker数据验收。
