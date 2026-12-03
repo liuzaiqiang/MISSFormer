@@ -4,6 +4,7 @@ from torch.nn import functional as F
 from typing import Tuple
 
 
+# 空间缩减自注意力：查询保留所有 N 个 token，键和值可先借助卷积按 reduction_ratio 缩减空间网格，使注意力矩阵从 N×N 缩小到 N×M。多头通过 reshape 和 permute 把 C 分成 head 个子空间，每头宽度 C/head；缩放系数是该宽度的负二分之一次方，用于抑制点积幅值过大。softmax 沿键维计算，每个查询对所有保留键的权重和为一。高分辨率层缩减率为8，低分辨率层逐渐减到1。它保持查询的空间位置数量，降低键值侧成本，但仍可能因矩阵和梯度保存消耗大量显存，不能仅根据模型参数量推断训练显存。
 class EfficientSelfAtten(nn.Module):
     def __init__(self, dim, head, reduction_ratio):
         super().__init__()
@@ -64,6 +65,7 @@ class SelfAtten(nn.Module):
 
         return out
 
+# 多尺度桥专用缩减模块，输入序列已经按64维分组重排并拼接。根据固定边界重新构造四级网格，再用不同步长卷积把前三个尺度都压缩到7×7附近的空间粒度。第四尺度保持原序列，最后按统一通道分组拼接并归一化，供后续注意力生成 K/V。此处 reshape 的维度和原始空间位置顺序直接决定跨尺度注意力所处理的内容，因此不能随意交换特征列表或改变组宽。它与普通 EfficientSelfAtten 中的单尺度 sr 不同：这里需要同时识别四个尺度的通道倍数、网格大小与序列区间。
 class Scale_reduce(nn.Module):
     def __init__(self, dim, reduction_ratio):
         super().__init__()
@@ -110,6 +112,7 @@ class Scale_reduce(nn.Module):
 
 
 
+# 桥接层多尺度注意力沿拼接后的统一序列生成 Q，而 K/V 来自 Scale_reduce 处理后的序列，因而每一个查询可以从多个编码尺度获取信息。这种跨尺度关系是 MISSFormer 区别于简单 U 型跳跃连接的关键之一。Q、K、V 都使用学习式线性投影，注意力分数经缩放与 softmax 后聚合 V，最终投影到原输入维度以支持残差连接。需要特别区分这里的 head=1 与编码器四级分别采用的1、2、5、8个头。实际显存取决于序列长度、缩减后长度、批大小和反向传播保存的中间状态。
 class M_EfficientSelfAtten(nn.Module):
     def __init__(self, dim, head, reduction_ratio):
         super().__init__()
@@ -180,6 +183,7 @@ class LocalEnhance_EfficientSelfAtten(nn.Module):
         return out
 
 
+# Depthwise Convolution 是逐通道空间卷积，通过 groups=dim 使每个通道拥有独立的3×3卷积核，不在此层进行通道间混合。输入 token 需要先恢复成 BCHW 空间网格，卷积后再 flatten 与 transpose 回到 BNC。它把邻域信息加入 Transformer 的前馈分支，是理解混合前馈网络的重要基础。由于该操作依赖 H、W，必须保证 N=H×W 且原始 token 顺序与空间扫描一致。对于医学影像，小目标的边缘和局部纹理可能受这类局部建模影响，但不能从结构推断某个器官必然涨点，仍要依赖实验与消融。
 class DWConv(nn.Module):
     def __init__(self, dim):
         super().__init__()
@@ -205,6 +209,7 @@ class MixFFN(nn.Module):
         out = self.fc2(ax)
         return out
 
+# 当前主模型默认 token_mlp_mode=mix_skip 所使用的前馈分支。fc1 把每个 token 的通道升维，再通过 DWConv 建立邻域信息；卷积结果与未卷积的升维特征相加后执行 LayerNorm 和 GELU，最后 fc2 恢复到原维度。这是前馈分支内部的残差，与 TransformerBlock 外部的残差属于不同层次。源码定义了 norm1、norm2、norm3，但 forward 只调用 norm1，故另外两个归一化模块虽然注册了参数却不参与当前计算。保留原实现，不声称未用模块发生了学习，也不要未经审计删除参数以免破坏已有 checkpoint 严格加载。
 class MixFFN_skip(nn.Module):
     def __init__(self, c1, c2):
         super().__init__()
@@ -249,6 +254,7 @@ class MixD_FFN(nn.Module):
         return out
 
 
+# 重叠补丁嵌入由 Conv2d 完成，卷积核大于步长意味着相邻 token 可共享部分输入像素。首阶段核7步长4填充3，224×224得到56×56；随后核3步长2填充1逐级得到28、14、7。卷积将输入通道映射为指定 embedding 维度，之后将空间维展平成 token 轴并沿通道做 LayerNorm。这里 num_patches 属性不是当前 forward 的实际输出长度依据，forward 从卷积结果动态取 H/W。虽然该嵌入本身可处理多种输入尺寸，但整个 MISSFormer 的桥和解码器固定尺度，因此不能把局部模块的通用性误认为整网支持动态分辨率。
 class OverlapPatchEmbeddings(nn.Module):
     def __init__(self, img_size=224, patch_size=7, stride=4, padding=1, in_ch=3, dim=768):
         super().__init__()
@@ -265,6 +271,7 @@ class OverlapPatchEmbeddings(nn.Module):
 
 
 
+# 基本块采用预归一化和两次残差：先计算 x+Attention(LN(x))，再计算 tx+MLP(LN(tx))。注意力负责位置间信息交互，前馈网络负责通道变换与可选局部空间建模。构造时根据 token_mlp 字符串选择 MixFFN、MixFFN_skip 或普通 MLP_FFN。主网络使用 mix_skip，不能因为其他分支存在就默认它们也被执行。残差要求分支输出形状与输入一致，使梯度可以沿恒等路径传播。若未来做消融，应显式记录分支选择、初始化方式和权重兼容性，避免把改变前馈结构的实验误报为原版 MISSFormer。
 class TransformerBlock(nn.Module):
     def __init__(self, dim, head, reduction_ratio=1, token_mlp='mix'):
         super().__init__()
@@ -319,6 +326,7 @@ class ConvModule(nn.Module):
         return self.activate(self.bn(self.conv(x)))
 
 
+# 主编码器由四个重叠补丁嵌入阶段和每阶段若干 TransformerBlock 构成。当前 MISSFormer 传入 dims=[64,128,320,512] 和 layers=[2,2,2,2]，对应8个编码器 TransformerBlock；每一级输出归一化并转换回空间特征供后续阶段和跨尺度桥使用。它与 SegFormer 的分层编码思想相关，但 MISSFormer 并未直接调用本文件中完整 SegFormer 分割网络，解码头与桥由另外的文件定义。阅读参数统计时要沿实际实例对象遍历，避免把所有实验性类或其他 SegFormer 变体的参数计入当前 MISSFormer。
 class MiT(nn.Module):
     def __init__(self, image_size, dims, layers, token_mlp='mix_skip'):
         super().__init__()

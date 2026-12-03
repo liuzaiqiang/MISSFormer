@@ -2,7 +2,7 @@ import argparse
 import logging
 import os
 from pathlib import Path
-from experiment_paths import DATA_ROOT, LIST_DIR, PRETRAINED_ROOT
+from experiment_paths import DATA_ROOT, LIST_DIR, PRETRAINED_ROOT, PROJECT_DIR
 import random
 import sys
 import numpy as np
@@ -144,11 +144,14 @@ if __name__ == "__main__":
     else:
         import tempfile
         parent = Path(snapshot).parent / 'test_results'
+        if str(Path(snapshot)).startswith(str(PRETRAINED_ROOT.parent) + os.sep):
+            parent = PROJECT_DIR / 'test_results' / 'MISSFormer'
         parent.mkdir(parents=True, exist_ok=True)
         log_folder = tempfile.mkdtemp(prefix='test_', dir=str(parent))
     logging.basicConfig(filename=log_folder + '/'+snapshot_name+".txt", level=logging.INFO, format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
     logging.getLogger().addHandler(logging.StreamHandler(sys.stdout))
     logging.info(str(args))
+    logging.info('Checkpoint: %s', snapshot)
     logging.info(snapshot_name)
 
     if args.is_savenii:

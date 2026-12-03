@@ -8,6 +8,7 @@ from torch.nn import functional as F
 from torchvision import transforms
 
 
+# DiceLoss 在这里用于可微训练目标，而非病例级最终评价。它先将整数标签按类别生成 one-hot，再根据 softmax 概率计算分子2倍交集与分母概率平方和、标签平方和。平滑项避免零分母。当前训练损失将背景也纳入按类别平均，且结合0.4交叉熵和0.6 Dice损失；评价则遍历1到8类前景，因此训练 loss 与论文平均Dice不是直接互为补数。保持该实现是为了复现作者设置，若未来改为其他分母、类别权重或排除背景，应作为新的实验方案单独记录。
 class DiceLoss(nn.Module):
     def __init__(self, n_classes):
         super(DiceLoss, self).__init__()
@@ -47,6 +48,7 @@ class DiceLoss(nn.Module):
         return loss / self.n_classes
 
 
+# 这里是原作者病例指标规则。仅在预测和GT均非空时调用MedPy的Dice及HD95，且没有传入真实voxelspacing；输出距离属于网格单位，不能直接称为真实毫米。原代码在预测非空而GT为空时返回1和0，在其他空集合情况返回0和0，这一规则有明显的科研评价风险：纯假阳性不应被解读为完美分割。为保持历史复现指标口径暂时保留，正式统一比较必须另用预先定义且适用于全部模型的评价器，并记录空集合处理方案，不能在看到结果之后再改变规则。
 def calculate_metric_percase(pred, gt):
     pred[pred > 0] = 1
     gt[gt > 0] = 1
@@ -60,6 +62,7 @@ def calculate_metric_percase(pred, gt):
         return 0, 0
 
 
+# 测试使用二维网络处理三维病例：逐切片将图像缩放到请求尺寸，归一化后进行前向及类别argmax，再以最近邻恢复离散掩膜到原切片尺寸，填入同一预测体。随后在完整病例体上逐类别计算Dice和HD95，因此不是简单平均每张二维切片的Dice。输出NIfTI目前采用作者提供的名义 spacing 而非原始医学空间元数据，不能当作真实临床物理坐标。保存的预测必须和参与指标计算的掩膜一致。当前代码没有PNG着色、误差图或EMCAD配色实现，不应宣称已具备这些功能。
 def test_single_volume(image, label, net, classes, patch_size=[256, 256], test_save_path=None, case=None, z_spacing=1):
     image, label = image.squeeze(0).cpu().detach().numpy(), label.squeeze(0).cpu().detach().numpy()
     if len(image.shape) == 3:

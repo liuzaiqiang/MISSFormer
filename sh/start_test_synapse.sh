@@ -16,7 +16,7 @@ if [[ -z "${PYTHON_BIN:-}" ]]; then
   conda activate "${CONDA_ENV_NAME}"
 fi
 PYTHON_BIN="${PYTHON_BIN:-python}"
-# 必须显式指定权重，例如 CKPT=/path/epoch_399.pth bash sh/start_test_synapse.sh。
+# 默认测试权重从项目上四级共享 pretrained_pth/MISSFormer 读取；训练完成后显式 CKPT 指定权重更可靠。
 CKPT="${CKPT:-${PROJECT_DIR}/../../../../pretrained_pth/MISSFormer/missformer_synapse.pth}"
 CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export CUDA_VISIBLE_DEVICES
@@ -50,8 +50,13 @@ CKPT_NAME="$(basename "${CKPT}")"
 
 # 指定实际权重文件，允许任意名称；独立测试目录位于该权重所在目录。
 RUN_ID="test_Synapse_$(date +%F_%H%M%S)_$$_${RANDOM}"
-mkdir -p "${CKPT_DIR}/test_results"
-RUN_DIR="$(mktemp -d "${CKPT_DIR}/test_results/${RUN_ID}_XXXXXX")"
+TEST_OUTPUT_ROOT="${TEST_OUTPUT_ROOT:-${CKPT_DIR}/test_results}"
+# 共享默认权重目录不写入实验结果；输出保存到项目内，保护公共权重。
+if [[ "${CKPT}" == "$(realpath -m "${PROJECT_DIR}/../../../../pretrained_pth")/"* ]]; then
+  TEST_OUTPUT_ROOT="${PROJECT_DIR}/test_results/MISSFormer"
+fi
+mkdir -p "${TEST_OUTPUT_ROOT}"
+RUN_DIR="$(mktemp -d "${TEST_OUTPUT_ROOT}/${RUN_ID}_XXXXXX")"
 LOG_FILE="${RUN_DIR}/test.log"
 PID_FILE="${RUN_DIR}/test.pid"
 CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --checkpoint "${CKPT}" --run_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")

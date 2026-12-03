@@ -4,6 +4,7 @@ from .segformer import *
 from typing import Tuple
 from einops import rearrange
 
+# PatchExpand 是解码器的学习式两倍上采样模块。先在 token 的最后一维通过全连接扩展通道，再借助 einops 将扩展的通道重排到空间维。它并不是最近邻或双线性插值，也不等同于 EMCAD 的 EUCB。假定输入为 B×(H·W)×C，当扩展到2C后按2×2子位置重排，得到 B×(4H·W)×(C/2)。总元素数在重排前后保持相同。LayerNorm 在每个新 token 的通道上归一化。这里的 H、W 来自构造时固定的 input_resolution，因此如果实际 token 数与固定网格不一致，assert 会失败；不能仅修改命令行 img_size 就宣称支持任意分辨率。
 class PatchExpand(nn.Module):
     def __init__(self, input_resolution, dim, dim_scale=2, norm_layer=nn.LayerNorm):
         super().__init__()
@@ -31,6 +32,7 @@ class PatchExpand(nn.Module):
 
         return x
 
+# 最后一级使用四倍空间上采样：线性投影先将 C 维变为16C维，再把通道分组映射到4×4的空间位置，使56×56变成224×224而输出通道仍为C。这种操作与子像素重排思想相近，但线性层的参数由分割训练学习。重排不会凭空生成真实医学结构，细节依赖之前的跨尺度融合与监督。与 PatchExpand 的区别在于尺度和通道变化：前者两倍空间且通道减半，后者四倍空间且保持输出通道。原模型最后接1×1卷积生成每像素类别 logits，不应在这里额外引入 Sigmoid 或 Deep Supervision。
 class FinalPatchExpand_X4(nn.Module):
     def __init__(self, input_resolution, dim, dim_scale=4, norm_layer=nn.LayerNorm):
         super().__init__()
@@ -122,6 +124,7 @@ class SegU_decoder(nn.Module):
         return out
 
 
+# 四尺度上下文桥接的单层实现。输入是编码器四个 BCHW 特征，通道为64、128、320、512；统一以64维为分组宽度重排，序列长度为3136、1568、980、392。这一步不是把每一尺度都用卷积投影到64通道，而是把高通道 token 分割成多个64维组，因此解码还原时必须遵守原切分顺序。拼接后进行多尺度高效注意力和残差连接，再按原尺度拆开，分别执行具有空间卷积的 MixFFN_skip。最后再次拼接并残差相加。该层依赖224输入形成的固定序列边界，改分辨率需要重新审计全部相关 reshape、切片和尺度缩减算子。
 class BridgeLayer_4(nn.Module):
     def __init__(self, dims, head, reduction_ratios):
         super().__init__()
@@ -227,6 +230,7 @@ class BridgeLayer_3(nn.Module):
 
 
 
+# 这是实际 MISSFormer.forward 调用的四层 Bridge 容器。每一层输入前一层的 token 序列，使各尺度在进入解码器前反复交换上下文。最后按照3136、4704、5684、6076几个累计边界还原四张 BCHW 特征图。要注意类名 BridegeBlock 是原代码的拼写，保持它避免外部导入或权重键名称兼容问题。三尺度版本虽然也在文件中定义，但当前构造函数选择四尺度版本；阅读论文时不要把所有定义的类都算成当前网络的实际执行路径。统计参数和梯度时，应根据实例化后的模块及 forward 判断，不能仅按文件中的类数量估计模型规模。
 class BridegeBlock_4(nn.Module):
     def __init__(self, dims, head, reduction_ratios):
         super().__init__()
@@ -291,6 +295,7 @@ class BridegeBlock_3(nn.Module):
         return outs
 
 
+# 这是主模型实际使用的逐级解码层。深层输入 x1 是 token 序列，来自桥接层或前一级上采样；有 x2 时，x2 是同分辨率的桥接特征，先展开空间位置，再沿通道拼接并用线性映射调到当前阶段 out_dim，随后串联两个 TransformerBlock。非最后一层以 PatchExpand 提升空间分辨率，最后一级以 FinalPatchExpand_X4 恢复原始像素网格并使用1×1卷积分类。最深层无跳连输入时只调用 layer_up，因此定义在该实例中的部分 Transformer 参数不一定参与前向。不能把注册参数全部解释成执行参数，也不要为了消除未使用参数而擅自改变原作者拓扑。
 class MyDecoderLayer(nn.Module):
     def __init__(self, input_size, in_out_chan, heads, reduction_ratios,token_mlp_mode, n_class=9, norm_layer=nn.LayerNorm, is_last=False):
         super().__init__()
@@ -352,6 +357,7 @@ class MyDecoderLayer(nn.Module):
             out = self.layer_up(x1)
         return out
 
+# 主模型构造顺序为 MiT 层次编码器、四尺度上下文桥、四级解码器。输入灰度CT在 forward 中复制为三通道；复制不会增加新的影像信息，只满足首层卷积接口。默认 num_classes=9 对应背景和八个器官，输出为未归一化 logits。encoder_pretrained 参数目前未被构造函数使用，原实现没有读取预训练文件；不能因为默认值 True 就声称使用了 ImageNet 预训练。保留此参数是为了兼容已有调用方式。该主模型的分辨率、桥接切片和解码输入大小均固定为224×224，任何扩展到ACDC或其他尺寸的尝试必须作为独立适配并通过真实前后向检查。
 class MISSFormer(nn.Module):
     def __init__(self, num_classes=9, token_mlp_mode="mix_skip", encoder_pretrained=True):
         super().__init__()
@@ -378,6 +384,7 @@ class MISSFormer(nn.Module):
         if x.size()[1] == 1:
             x = x.repeat(1,3,1,1)
 
+# 编码器返回四级空间特征而非最终预测，形状依次是 B×64×56×56、B×128×28×28、B×320×14×14、B×512×7×7。随后 bridge 使不同尺度在统一 token 表示下交互。解码过程从最深层开始，通过逐级上采样、拼接同尺度特征和 TransformerBlock，最终生成 B×9×224×224。测试时应在类别轴 dim=1 执行 argmax，并在每张原始切片网格上恢复类别掩膜；训练时直接把 logits 交给 CrossEntropyLoss，不能先 argmax，也不能把已经归一化的概率再次作为 logits。这里的 shape 是根据源码推导的预期结果，尚不是在真实3090Ti上测得的结果。
         encoder = self.backbone(x)
         bridge = self.bridge(encoder) #list
 
