@@ -1,28 +1,20 @@
 #!/usr/bin/env bash
-# MISSFormer Synapse 多种子连续训练调度器；仅调度，不改变网络、损失、数据划分或 TopN。
+# MISSFormer Synapse 多种子串行训练及测试。复用原启动器，不改变模型、优化器、TopN。
 # 用法：bash sh/run_seed_queue.sh synapse 2222 3407 5678
-# 队列默认 nohup 后台运行；每个 seed 复用 start_train_synapse.sh，并等待真实训练进程退出。
 set -Eeuo pipefail
-
-# 以脚本位置而非调用者目录定位项目，允许从任意目录调用。
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 SCRIPT_PATH="${SCRIPT_DIR}/run_seed_queue.sh"
-LAUNCHER="${SCRIPT_DIR}/start_train_synapse.sh"
+TRAIN_LAUNCHER="${SCRIPT_DIR}/start_train_synapse.sh"
+TEST_LAUNCHER="${SCRIPT_DIR}/start_test_synapse.sh"
 
-# 仅内部后台子进程使用 --queue-worker；普通用户无需设置此参数。
-if [[ "${1:-}" == --queue-worker ]]; then
-  QUEUE_WORKER=1
-  shift
-else
-  QUEUE_WORKER=0
-fi
+# 内部后台子进程入口；外部直接执行时不需要这个参数。
+QUEUE_WORKER=0
+if [[ "${1:-}" == --queue-worker ]]; then QUEUE_WORKER=1; shift; fi
 if (( $# < 2 )) || [[ "${1,,}" != synapse ]]; then
-  echo '用法: bash sh/run_seed_queue.sh synapse <seed1> [seed2 ...]' >&2
-  exit 2
+  echo '用法: bash sh/run_seed_queue.sh synapse <seed1> [seed2 ...]' >&2; exit 2
 fi
 shift
-# 预先校验全部种子：NumPy 的种子必须在 [0, 2^32-1] 范围内；拒绝重复实验编号。
 SEEDS=()
 for requested_seed in "$@"; do
   if [[ ! "${requested_seed}" =~ ^[0-9]{1,10}$ ]] || (( 10#${requested_seed} > 4294967295 )); then
@@ -35,21 +27,30 @@ for requested_seed in "$@"; do
   SEEDS+=("${seed_value}")
 done
 
-# 0=单个 seed 失败即停止；1=记录失败后继续。任何失败都会使队列最终退出码非零。
+# 0=任意训练/测试失败即停止；1=继续后续种子，最终仍返回失败状态。
 CONTINUE_ON_ERROR="${CONTINUE_ON_ERROR:-0}"
-[[ "${CONTINUE_ON_ERROR}" =~ ^[01]$ ]] || { echo '[ERROR] CONTINUE_ON_ERROR must be 0 or 1' >&2; exit 2; }
-# Conda、GPU、超参数、TopN 由已有启动器读取；队列不覆盖其默认值。
-# 调用时传入 CONDA_BASE、CONDA_ENV_PREFIX、CUDA_VISIBLE_DEVICES 等环境变量即可统一覆盖。
+# 1=训练完成后自动运行独立测试并等待；0=仅连续训练（保留训练内部TopN评估）。
+QUEUE_RUN_TEST="${QUEUE_RUN_TEST:-1}"
+# final=固定末轮（默认，避免按测试指标挑权重）；ranked=显式选择当前种子榜首或best.pth。
+QUEUE_TEST_CHECKPOINT="${QUEUE_TEST_CHECKPOINT:-final}"
+# 同一队列所有种子固定使用同一张物理GPU；不同GPU的独立队列可同时运行。
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 RUN_PURPOSE="${RUN_PURPOSE:-multi_seed}"
-[[ -r "${LAUNCHER}" ]] || { echo "[ERROR] Missing launcher: ${LAUNCHER}" >&2; exit 2; }
+[[ "${CONTINUE_ON_ERROR}" =~ ^[01]$ && "${QUEUE_RUN_TEST}" =~ ^[01]$ ]] || { echo '[ERROR] invalid queue switch' >&2; exit 2; }
+[[ "${QUEUE_TEST_CHECKPOINT}" == final || "${QUEUE_TEST_CHECKPOINT}" == ranked ]] || { echo '[ERROR] checkpoint policy must be final or ranked' >&2; exit 2; }
+[[ "${CUDA_VISIBLE_DEVICES}" =~ ^(0|[1-9][0-9]*)$ ]] || { echo '[ERROR] queue requires one numeric physical GPU index' >&2; exit 2; }
+if [[ "${QUEUE_RUN_TEST}" == 1 && "${QUEUE_TEST_CHECKPOINT}" == final && "${SYNAPSE_SAVE_FINAL:-1}" == 0 ]]; then
+  echo '[ERROR] final test requires SYNAPSE_SAVE_FINAL=1; explicitly use ranked or disable standalone test' >&2; exit 2
+fi
+[[ -r "${TRAIN_LAUNCHER}" && -r "${TEST_LAUNCHER}" ]] || { echo '[ERROR] missing launcher' >&2; exit 2; }
+command -v flock >/dev/null || { echo '[ERROR] flock required (util-linux)' >&2; exit 2; }
+export CUDA_VISIBLE_DEVICES CONTINUE_ON_ERROR QUEUE_RUN_TEST QUEUE_TEST_CHECKPOINT RUN_PURPOSE
 
 if (( QUEUE_WORKER == 0 )); then
   mkdir -p "${PROJECT_DIR}/logs"
   QUEUE_DIR="$(mktemp -d "${PROJECT_DIR}/logs/seed_queue_synapse_$(date +%Y%m%d_%H%M%S)_XXXXXX")"
-  # 总日志与状态文件独立于每个 seed 的训练日志和权重目录。
   printf 'QUEUED\n' > "${QUEUE_DIR}/status"
-  nohup env QUEUE_DIR="${QUEUE_DIR}" CONTINUE_ON_ERROR="${CONTINUE_ON_ERROR}" RUN_PURPOSE="${RUN_PURPOSE}" \
-    bash "${SCRIPT_PATH}" --queue-worker synapse "${SEEDS[@]}" > "${QUEUE_DIR}/queue.log" 2>&1 < /dev/null &
+  nohup env QUEUE_DIR="${QUEUE_DIR}" bash "${SCRIPT_PATH}" --queue-worker synapse "${SEEDS[@]}" > "${QUEUE_DIR}/queue.log" 2>&1 < /dev/null &
   QUEUE_PID=$!
   printf '%s\n' "${QUEUE_PID}" > "${QUEUE_DIR}/queue.pid"
   printf '[QUEUE] PID=%s\n[QUEUE] LOG=%s/queue.log\n[QUEUE] STATUS=%s/status\n' "${QUEUE_PID}" "${QUEUE_DIR}" "${QUEUE_DIR}"
@@ -58,7 +59,6 @@ fi
 
 : "${QUEUE_DIR:?Internal queue directory missing}"
 ACTIVE_WORKER_PID=""
-# EXIT 记录最终状态；训练失败、启动失败或用户停止均不能伪装成成功。
 finish_queue() {
   local rc=$?
   if (( rc == 0 )); then printf 'SUCCESS\n' > "${QUEUE_DIR}/status"
@@ -68,7 +68,6 @@ finish_queue() {
 }
 stop_queue() {
   trap '' INT TERM
-  echo "[QUEUE] stop requested, worker=${ACTIVE_WORKER_PID:-none}"
   if [[ -n "${ACTIVE_WORKER_PID}" ]]; then
     kill -TERM "${ACTIVE_WORKER_PID}" 2>/dev/null || true
     wait "${ACTIVE_WORKER_PID}" 2>/dev/null || true
@@ -77,57 +76,94 @@ stop_queue() {
 }
 trap finish_queue EXIT
 trap stop_queue INT TERM
+# flock 在队列整个生命周期持有锁；同项目同GPU的第二条队列拒绝运行，而不同GPU不冲突。
+# 锁文件不删除，避免不同进程锁住不同inode。它不是GPU全局锁，独立脚本/其他项目不受限制。
+exec 9>"${PROJECT_DIR}/logs/.seed_queue_gpu_${CUDA_VISIBLE_DEVICES}.lock"
+flock -n 9 || { echo "[ERROR] another queue holds GPU ${CUDA_VISIBLE_DEVICES}" >&2; exit 75; }
 printf 'RUNNING\n' > "${QUEUE_DIR}/status"
-printf 'seed\tstatus\texit_code\trun_dir\ttrain_log\n' > "${QUEUE_DIR}/results.tsv"
-echo "[QUEUE] dataset=Synapse seeds=${SEEDS[*]} purpose=${RUN_PURPOSE} continue_on_error=${CONTINUE_ON_ERROR}"
+printf 'seed\tstatus\texit_code\ttrain_dir\ttrain_log\tcheckpoint\ttest_dir\ttest_log\tphase\n' > "${QUEUE_DIR}/results.tsv"
+echo "[QUEUE] dataset=Synapse seeds=${SEEDS[*]} gpu=${CUDA_VISIBLE_DEVICES} purpose=${RUN_PURPOSE} test=${QUEUE_RUN_TEST} policy=${QUEUE_TEST_CHECKPOINT}"
 
-# 单独 subshell 隔离每个启动器的变量、Conda 激活、exit 和 trap；不复制任何训练命令。
-# source 后 PID 是当前 worker 的真实子进程，因此 wait 能取得 Python 的真实退出码，而不是启动脚本退出码。
 run_one_seed() {
   trap - EXIT
   PID=""; RUN_DIR=""; LOG_FILE=""
+  TRAIN_DIR=""; TRAIN_LOG=""; TEST_DIR=""; TEST_LOG=""; SELECTED_CKPT=""
+  PHASE=train
   export SEED="$1"
   stop_seed() {
     trap '' INT TERM
     if [[ "${PID:-}" =~ ^[0-9]+$ ]]; then
       kill -TERM "${PID}" 2>/dev/null || true
       wait "${PID}" 2>/dev/null || true
+      PID=""
     fi
     exit 130
   }
   record_seed() {
-    local rc=$?
-    local state=FAILED
+    local rc=$? state=FAILED
+    # 启动器在写PID/日志时异常退出也不能留下仍在运行的子进程。
+    if [[ "${PID:-}" =~ ^[0-9]+$ ]]; then
+      kill -TERM "${PID}" 2>/dev/null || true
+      wait "${PID}" 2>/dev/null || true
+    fi
+    if [[ "${PHASE}" == train ]]; then TRAIN_DIR="${RUN_DIR:-}"; TRAIN_LOG="${LOG_FILE:-}"; fi
+    if [[ "${PHASE}" == test ]]; then TEST_DIR="${RUN_DIR:-}"; TEST_LOG="${LOG_FILE:-}"; fi
     if (( rc == 0 )); then state=SUCCESS; elif (( rc == 130 )); then state=STOPPED; fi
-    printf '%s\t%s\t%s\t%s\t%s\n' "${SEED}" "${state}" "${rc}" "${RUN_DIR:-}" "${LOG_FILE:-}" >> "${QUEUE_DIR}/results.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${SEED}" "${state}" "${rc}" "${TRAIN_DIR}" "${TRAIN_LOG}" "${SELECTED_CKPT}" "${TEST_DIR}" "${TEST_LOG}" "${PHASE}" >> "${QUEUE_DIR}/results.tsv"
+  }
+  wait_task() {
+    local rc=0
+    [[ "${PID:-}" =~ ^[0-9]+$ ]] || { echo '[ERROR] launcher did not return valid PID' >&2; return 3; }
+    echo "[QUEUE] seed=${SEED} phase=${PHASE} pid=${PID} run_dir=${RUN_DIR} log=${LOG_FILE}"
+    wait "${PID}" || rc=$?
+    PID=""
+    return "${rc}"
   }
   trap stop_seed INT TERM
   trap record_seed EXIT
-  source "${LAUNCHER}"
-  [[ "${PID:-}" =~ ^[0-9]+$ ]] || { echo '[ERROR] launcher did not return valid PID' >&2; exit 3; }
-  echo "[QUEUE] seed=${SEED} train_pid=${PID} run_dir=${RUN_DIR} train_log=${LOG_FILE}"
-  if wait "${PID}"; then exit 0; else exit "$?"; fi
+  # source 使 nohup 启动的真实 Python PID 归属于当前 worker，wait 可获得真实退出码。
+  source "${TRAIN_LAUNCHER}"
+  TRAIN_DIR="${RUN_DIR}"; TRAIN_LOG="${LOG_FILE}"
+  wait_task
+  if [[ "${QUEUE_RUN_TEST}" == 0 ]]; then PHASE=done; exit 0; fi
+  PHASE=select_checkpoint
+  # 仅使用当前 seed 的权重目录，不回退到共享预训练权重、不跨seed挑选。
+  if [[ "${QUEUE_TEST_CHECKPOINT}" == final ]]; then
+    SELECTED_CKPT="${TRAIN_DIR}/epoch_$((MAX_EPOCHS - 1)).pth"
+  elif [[ "${SYNAPSE_TOPK_ENABLED}" == 1 ]]; then
+    SELECTED_CKPT="$("${PYTHON_BIN}" -c 'import json, os, sys; root=sys.argv[1]; entries=json.load(open(os.path.join(root,"synapse_topk_manifest.json")))["entries"]; assert entries,"empty TopN board"; name=entries[0]["checkpoint"]; assert os.path.basename(name)==name; print(os.path.join(root,name))' "${TRAIN_DIR}")"
+  else
+    SELECTED_CKPT="${TRAIN_DIR}/best.pth"
+  fi
+  [[ -s "${SELECTED_CKPT}" && -f "${SELECTED_CKPT}" ]] || { echo "[ERROR] selected checkpoint missing: ${SELECTED_CKPT}" >&2; exit 4; }
+  # 将训练实际使用的配置显式传递给测试脚本（包括独立体数据目录）。
+  export CONDA_BASE CONDA_ENV_PREFIX DATA_ROOT VOLUME_PATH IMG_SIZE BATCH_SIZE MAX_EPOCHS BASE_LR DETERMINISTIC
+  export CKPT="${SELECTED_CKPT}"
+  PHASE=test
+  RUN_DIR=""; LOG_FILE=""
+  source "${TEST_LAUNCHER}"
+  TEST_DIR="${RUN_DIR}"; TEST_LOG="${LOG_FILE}"
+  wait_task
+  PHASE=done
+  exit 0
 }
 
 FAILED_SEEDS=()
 for requested_seed in "${SEEDS[@]}"; do
   echo "[QUEUE] START seed=${requested_seed} time=$(date '+%F %T')"
-  # 后台 worker 便于队列的 TERM trap 转发停止信号；队列仍会同步 wait，绝不并行训练多个种子。
   run_one_seed "${requested_seed}" &
   ACTIVE_WORKER_PID=$!
   if wait "${ACTIVE_WORKER_PID}"; then
     echo "[QUEUE] SUCCESS seed=${requested_seed} time=$(date '+%F %T')"
     ACTIVE_WORKER_PID=""
   else
-    rc=$?
-    ACTIVE_WORKER_PID=""
+    rc=$?; ACTIVE_WORKER_PID=""
     FAILED_SEEDS+=("${requested_seed}:${rc}")
     echo "[QUEUE] FAILED seed=${requested_seed} exit_code=${rc}"
     if [[ "${CONTINUE_ON_ERROR}" == 0 ]]; then exit "${rc}"; fi
   fi
 done
 if (( ${#FAILED_SEEDS[@]} )); then
-  echo "[QUEUE] failed seeds: ${FAILED_SEEDS[*]}"
-  exit 1
+  echo "[QUEUE] failed seeds: ${FAILED_SEEDS[*]}"; exit 1
 fi
 echo '[QUEUE] all seeds completed'

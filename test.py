@@ -18,6 +18,7 @@ from trainer import trainer_synapse
 
 
 parser = argparse.ArgumentParser()
+parser.add_argument('--test_volume_dir', type=str, default=None, help='explicit H5 directory; overrides volume_path/test_vol_h5')
 parser.add_argument('--volume_path', type=str,
                     default=str(DATA_ROOT), help='root dir for validation volume data')  # for acdc volume_path=root_dir
 parser.add_argument('--dataset', type=str,
@@ -64,7 +65,7 @@ parser.add_argument('--throughput', action='store_true', help='Test throughput o
 
 args = parser.parse_args()
 if args.dataset == "Synapse":
-    args.volume_path = os.path.join(args.volume_path, "test_vol_h5")
+    args.volume_path = args.test_volume_dir if args.test_volume_dir is not None else os.path.join(args.volume_path, "test_vol_h5")
 # config = get_config(args)
 
 

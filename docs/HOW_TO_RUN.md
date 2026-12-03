@@ -21,18 +21,20 @@
 
 安装、训练、测试都使用 CONDA_BASE 与 CONDA_ENV_PREFIX；安装按 prefix 创建环境，训练测试自动激活完整路径。默认环境 MISSFormer，不使用 transunet。尚未在真实GPU执行。
 
-## 多种子连续训练（仅Synapse）
+## 多种子连续训练及独立测试（仅Synapse）
 
-参考 EMCAD 的 sh/run_seed_queue.sh，新增 MISSFormer 的同名脚本。它默认后台运行，逐个 seed 复用原训练启动器，source 后等待真实 Python PID 退出才启动下一项，不自动调用独立测试脚本、不自动选择最佳种子，也不更改训练、模型、TopN或数据划分。每个 seed 仍然独立创建实验目录、日志及榜单。
+沿用 EMCAD 的 source + wait 调度方式，新增默认训练完成后测试固定末轮权重的阶段。每个 seed 必须等待训练（含TopN）和独立测试进程均退出，才启动下一项。单次训练与测试仍默认nohup后台启动，立即返回终端；队列本身也默认后台运行。模型、训练参数、TopN及数据划分不变。
 
     bash sh/run_seed_queue.sh synapse 2222 3407 5678
 
-环境覆盖对整条队列生效：
+默认 QUEUE_RUN_TEST=1、QUEUE_TEST_CHECKPOINT=final，测试当前seed的epoch_(MAX_EPOCHS-1).pth，不根据测试指标选择权重，不回退到共享权重。如果 SYNAPSE_SAVE_FINAL=0，需要显式设置 QUEUE_TEST_CHECKPOINT=ranked（TopN榜首或关闭TopN时的best.pth，存在测试集选择偏差），或 QUEUE_RUN_TEST=0（仅连续训练）。候选权重不存在时明确失败。测试入口支持 VOLUME_PATH 指定完整H5目录；队列传递与训练一致的目录。
 
-    CONDA_BASE=/home/mlf/anaconda3 CONDA_ENV_PREFIX=/home/mlf/anaconda3/envs/MISSFormer CUDA_VISIBLE_DEVICES=1 SYNAPSE_TOPK_SIZE=6 bash sh/run_seed_queue.sh synapse 2222 3407 5678
+    CUDA_VISIBLE_DEVICES=1 bash sh/run_seed_queue.sh synapse 2222 3407 5678
+    QUEUE_RUN_TEST=0 bash sh/run_seed_queue.sh synapse 2222 3407
+    SYNAPSE_SAVE_FINAL=0 QUEUE_TEST_CHECKPOINT=ranked bash sh/run_seed_queue.sh synapse 2222 3407
 
-CONTINUE_ON_ERROR=0（默认）失败即停止；1则失败后继续，但队列最终状态仍为失败。RUN_PURPOSE 可填写实验目的。拒绝重复seed、越界seed及非Synapse数据集。日志位于 logs/seed_queue_synapse_时间_随机后缀/，其中 queue.log 为队列日志，queue.pid 为队列PID，status 为总体状态，results.tsv 为每个seed的退出状态及训练目录、日志。启动时打印实际路径。停止前核对队列进程身份后使用 kill -TERM <queue PID>；队列尝试向当前训练进程转发TERM，且不再启动后续seed。不要用 kill -9 作为正常停止方式。此队列只保证同一队列内部串行，不禁止独立队列或其他进程使用同一GPU。
+CONTINUE_ON_ERROR=0（默认）训练、测试或启动失败即停止；1则继续，最终退出状态仍为失败。RUN_PURPOSE 可填写实验目的。Conda路径、模型超参数及TopN参数仍由原训练脚本提供，测试继承实际配置。拒绝重复/非法seed及其他数据集。CUDA_VISIBLE_DEVICES 必须是单个非负整数GPU编号，默认0。Linux flock（util-linux）保护同一项目目录下同一GPU的队列，第二条同GPU队列失败退出75；不同GPU可并行。同一项目之外的任务、单次手动启动器不受此队列锁限制。
 
-测试仍通过 CKPT=明确权重 bash sh/start_test_synapse.sh 独立执行；固定末轮权重可用于预先规定的统一报告协议，不根据12例测试指标事后挑种子。
+队列日志目录 logs/seed_queue_synapse_时间_随机后缀/ 包含 queue.log、queue.pid、status、results.tsv。results.tsv 包含训练/测试目录、日志、选中权重、执行阶段及退出码。核对PID身份后 kill -TERM 队列PID，可向当前训练或测试转发TERM并停止后续种子。队列PID并不代表GPU仍在运行，需核查状态。训练和测试仍各自保存PID及独立日志。
 
-验收：本地 bash -n 与模拟训练进程检查通过，覆盖三种子串行、训练失败停止、启动失败后继续、TERM停止、非法/重复种子拒绝。未在真实3090Ti、Conda及Synapse数据上执行。
+验收：在本地以模拟nohup子进程运行 bash -n 与七组调度测试，验证三个种子严格 train-start/train-end/test-start/test-end 顺序、测试失败停止、启动失败继续、仅训练模式、同GPU队列互斥、测试时TERM停止、非法种子拒绝。模拟训练/测试未使用真实PyTorch、Conda、GPU或病例。正式运行前仍需服务器验收。ranked模式未单独运行验证。

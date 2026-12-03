@@ -8,6 +8,8 @@ cd "${PROJECT_DIR}"
 # 公共数据根目录：test.py 会自行追加 test_vol_h5。
 # 数据集根目录默认指向公共 Synapse 文件夹，训练或测试 Python 入口会在其下自动拼接相应子目录。显式设置时应传入 Synapse 根目录而不是 train_npz 或 test_vol_h5，避免重复拼接。不会复制或修改公共数据。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
+# 显式指定完整H5目录，与训练脚本VOLUME_PATH一致；默认仍使用公共Synapse根目录下test_vol_h5。
+VOLUME_PATH="${VOLUME_PATH:-${DATA_ROOT}/test_vol_h5}"
 # 两个服务器配置独立设置：base 定位 conda.sh，PREFIX 定位完整虚拟环境。
 # 允许在脚本顶部修改默认值，或者运行时通过环境变量覆盖；默认对应本模型，不使用 transunet 环境。
 CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
@@ -45,13 +47,14 @@ SAVE_NIFTI="${SAVE_NIFTI:-1}"
 command -v "${PYTHON_BIN}" >/dev/null
 command -v nohup >/dev/null
 [[ -n "${CKPT}" && -s "${CKPT}" && -f "${CKPT}" ]] || { echo "[ERROR] Set CKPT to an existing weight file" >&2; exit 1; }
-[[ -d "${DATA_ROOT}/test_vol_h5" ]] || { echo "[ERROR] Missing: ${DATA_ROOT}/test_vol_h5" >&2; exit 1; }
+[[ -d "${VOLUME_PATH}" ]] || { echo "[ERROR] Missing: ${VOLUME_PATH}" >&2; exit 1; }
 [[ -s lists/lists_Synapse/test_vol.txt ]] || { echo "[ERROR] Missing test_vol.txt" >&2; exit 1; }
 [[ "${IMG_SIZE}" == 224 && "${SAVE_NIFTI}" =~ ^[01]$ && "${DETERMINISTIC}" =~ ^[01]$ ]] || { echo "[ERROR] Invalid input size or flag" >&2; exit 1; }
 [[ "${SEED}" =~ ^[0-9]+$ && "${BATCH_SIZE}" =~ ^[1-9][0-9]*$ && "${MAX_EPOCHS}" =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] Invalid numeric setting" >&2; exit 1; }
 "${PYTHON_BIN}" -c 'import torch,sys; sys.exit(0 if torch.cuda.is_available() else 1)' || { echo "[ERROR] CUDA unavailable" >&2; exit 1; }
 CKPT="$(realpath "${CKPT}")"
-DATA_ROOT="$(realpath "${DATA_ROOT}")"
+DATA_ROOT="$(realpath -m "${DATA_ROOT}")"
+VOLUME_PATH="$(realpath "${VOLUME_PATH}")"
 CKPT_DIR="$(dirname "${CKPT}")"
 CKPT_NAME="$(basename "${CKPT}")"
 
@@ -72,7 +75,7 @@ LOG_FILE="${RUN_DIR}/test.log"
 # 保存后台 Python 进程编号的独立文件。它只记录启动时的进程身份，不证明任务仍在运行；停止任务前应核对 ps 输出以及对应命令和运行目录，避免因系统复用 PID 误杀其他科研任务。
 PID_FILE="${RUN_DIR}/test.pid"
 # Bash 数组用于构造实际执行命令，每个选项和值保持独立元素，避免路径中有空格时发生意外拆分。参数通过数组展开传给 Python，不能在 Shell 里声明后就认为已经生效，仍应检查 Python 解析逻辑与最终日志。
-CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --checkpoint "${CKPT}" --run_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
+CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --test_volume_dir "${VOLUME_PATH}" --checkpoint "${CKPT}" --run_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
 if [[ "${SAVE_NIFTI}" == 1 ]]; then CMD+=(--is_savenii); fi
 { printf 'CKPT=%s\nRUN_DIR=%s\n' "${CKPT}" "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"
 
