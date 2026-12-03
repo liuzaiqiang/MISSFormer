@@ -77,7 +77,9 @@ class Synapse_dataset(Dataset):
         self.norm_x_transform = norm_x_transform
         self.norm_y_transform = norm_y_transform
         self.split = split
-        self.sample_list = open(os.path.join(list_dir, self.split+'.txt')).readlines()
+        # 文件列表一次性读取后立即释放文件句柄，避免长期持有不必要的资源。
+        with open(os.path.join(list_dir, self.split+'.txt'), encoding='utf-8') as list_file:
+            self.sample_list = list_file.readlines()
         self.data_dir = base_dir
         self.img_size = img_size
 
@@ -103,8 +105,9 @@ class Synapse_dataset(Dataset):
         if self.split == "train":
             slice_name = self.sample_list[idx].strip('\n')
             data_path = os.path.join(self.data_dir, slice_name+'.npz')
-            data = np.load(data_path)
-            image, label = data['image'], data['label']
+            # NPZ 是压缩容器，数组实体读取完成后即可关闭文件，不改变原增强算法。
+            with np.load(data_path) as data:
+                image, label = data['image'], data['label']
             image,label = augment_seg(self.img_aug, image, label)
             x, y = image.shape
             if x != self.img_size or y != self.img_size:
@@ -114,8 +117,9 @@ class Synapse_dataset(Dataset):
         else:
             vol_name = self.sample_list[idx].strip('\n')
             filepath = self.data_dir + "/{}.npy.h5".format(vol_name)
-            data = h5py.File(filepath)
-            image, label = data['image'][:], data['label'][:]
+            # 通过上下文管理器及时关闭每个三维病例文件；切片推理使用已读取的独立数组。
+            with h5py.File(filepath, 'r') as data:
+                image, label = data['image'][:], data['label'][:]
         
         
 

@@ -1,6 +1,8 @@
 import argparse
 import logging
 import os
+from pathlib import Path
+from experiment_paths import DATA_ROOT, LIST_DIR, PRETRAINED_ROOT
 import random
 import sys
 import numpy as np
@@ -17,15 +19,17 @@ from trainer import trainer_synapse
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--volume_path', type=str,
-                    default='/dataset/Synapse/', help='root dir for validation volume data')  # for acdc volume_path=root_dir
+                    default=str(DATA_ROOT), help='root dir for validation volume data')  # for acdc volume_path=root_dir
 parser.add_argument('--dataset', type=str,
                     default='Synapse', help='experiment_name')
 parser.add_argument('--num_classes', type=int,
                     default=9, help='output channel of network')
 parser.add_argument('--list_dir', type=str,
-                    default='./lists/lists_Synapse', help='list dir')
+                    default=str(LIST_DIR), help='list dir')
 parser.add_argument('--output_dir', type=str,
-                    default='./model_out', help='output dir')   
+                    default=None, help='output dir')   
+parser.add_argument('--checkpoint', default=None, help='explicit trained checkpoint; default shared pretrained_pth/MISSFormer/missformer_synapse.pth when output_dir omitted')
+parser.add_argument('--run_dir', default=None, help='isolated test result directory')
 parser.add_argument('--max_iterations', type=int,default=30000, help='maximum epoch number to train')
 parser.add_argument('--max_epochs', type=int, default=400, help='maximum epoch number to train')
 parser.add_argument('--batch_size', type=int, default=24,
@@ -79,7 +83,7 @@ def inference(args, model, test_save_path=None):
         logging.info('idx %d case %s mean_dice %f mean_hd95 %f' % (i_batch, case_name, np.mean(metric_i, axis=0)[0], np.mean(metric_i, axis=0)[1]))
     metric_list = metric_list / len(db_test)
     for i in range(1, args.num_classes):
-        logging.info('Mean class %d mean_dice %f mean_hd95 %f' % (i, metric_list[i-1][0], metric_list[i-1][1]))
+        logging.info('Mean class %d (%s) mean_dice %f mean_hd95 %f' % (i, ['aorta', 'gallbladder', 'left kidney', 'right kidney', 'liver', 'pancreas', 'spleen', 'stomach'][i-1], metric_list[i-1][0], metric_list[i-1][1]))
     performance = np.mean(metric_list, axis=0)[0]
     mean_hd95 = np.mean(metric_list, axis=0)[1]
     logging.info('Testing performance in best val model: mean_dice : %f mean_hd95 : %f' % (performance, mean_hd95))
@@ -87,7 +91,7 @@ def inference(args, model, test_save_path=None):
 
 
 if __name__ == "__main__":
-    os.environ["CUDA_VISIBLE_DEVICES"] = '0'
+    # Respect externally supplied CUDA_VISIBLE_DEVICES.
     if not args.deterministic:
         cudnn.benchmark = True
         cudnn.deterministic = False
@@ -103,7 +107,7 @@ if __name__ == "__main__":
         'Synapse': {
             'Dataset': Synapse_dataset,
             'volume_path': args.volume_path,
-            'list_dir': './lists/lists_Synapse',
+            'list_dir': args.list_dir,
             'num_classes': 9,
             'z_spacing': 1,
         },
@@ -116,23 +120,39 @@ if __name__ == "__main__":
     args.z_spacing = dataset_config[dataset_name]['z_spacing']
     args.is_pretrain = True
 
+    if args.img_size != 224:
+        raise ValueError('MISSFormer bridge is fixed at 224x224')
+    if args.checkpoint:
+        snapshot = args.checkpoint
+    elif args.output_dir:
+        snapshot = os.path.join(args.output_dir, 'best_model.pth')
+        if not os.path.isfile(snapshot):
+            snapshot = os.path.join(args.output_dir, 'epoch_'+str(args.max_epochs-1)+'.pth')
+    else:
+        snapshot = str(PRETRAINED_ROOT / 'missformer_synapse.pth')
+    snapshot = str(Path(snapshot).expanduser().resolve())
+    if not os.path.isfile(snapshot):
+        raise FileNotFoundError('MISSFormer checkpoint not found: ' + snapshot)
     net = MISSFormer(num_classes=args.num_classes).cuda(0)
-
-    snapshot = os.path.join(args.output_dir, 'best_model.pth')
-    if not os.path.exists(snapshot): snapshot = snapshot.replace('best_model', 'epoch_'+str(args.max_epochs-1))
-    msg = net.load_state_dict(torch.load(snapshot))
-    print("self trained swin unet",msg)
+    msg = net.load_state_dict(torch.load(snapshot, map_location='cpu'), strict=True)
+    print('MISSFormer checkpoint:', snapshot, msg)
     snapshot_name = snapshot.split('/')[-1]
 
-    log_folder = './test_log/test_log_'
-    os.makedirs(log_folder, exist_ok=True)
+    if args.run_dir:
+        log_folder = str(Path(args.run_dir).expanduser().resolve())
+        os.makedirs(log_folder, exist_ok=True)
+    else:
+        import tempfile
+        parent = Path(snapshot).parent / 'test_results'
+        parent.mkdir(parents=True, exist_ok=True)
+        log_folder = tempfile.mkdtemp(prefix='test_', dir=str(parent))
     logging.basicConfig(filename=log_folder + '/'+snapshot_name+".txt", level=logging.INFO, format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
     logging.getLogger().addHandler(logging.StreamHandler(sys.stdout))
     logging.info(str(args))
     logging.info(snapshot_name)
 
     if args.is_savenii:
-        args.test_save_dir = os.path.join(args.output_dir, "predictions")
+        args.test_save_dir = os.path.join(log_folder, 'predictions')
         test_save_path = args.test_save_dir 
         os.makedirs(test_save_path, exist_ok=True)
     else:

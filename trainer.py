@@ -85,12 +85,14 @@ def trainer_synapse(args, model, snapshot_path):
             logging.info('iteration %d : loss : %f, loss_ce: %f' % (iter_num, loss.item(), loss_ce.item()))
 
             if iter_num % 20 == 0:
-                image = image_batch[1, 0:1, :, :]
-                image = (image - image.min()) / (image.max() - image.min())
+                # 最后一批只有一个样本时使用索引0，避免可视化日志导致训练中断。
+                sample_index = min(1, image_batch.size(0) - 1)
+                image = image_batch[sample_index, 0:1, :, :]
+                image = (image - image.min()) / (image.max() - image.min()).clamp_min(1e-8)
                 writer.add_image('train/Image', image, iter_num)
                 outputs = torch.argmax(torch.softmax(outputs, dim=1), dim=1, keepdim=True)
-                writer.add_image('train/Prediction', outputs[1, ...] * 50, iter_num)
-                labs = label_batch[1, ...].unsqueeze(0) * 50
+                writer.add_image('train/Prediction', outputs[sample_index, ...] * 50, iter_num)
+                labs = label_batch[sample_index, ...].unsqueeze(0) * 50
                 writer.add_image('train/GroundTruth', labs, iter_num)
 
         save_interval = 50  # int(max_epoch/6)

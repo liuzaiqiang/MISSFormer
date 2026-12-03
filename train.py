@@ -1,6 +1,8 @@
 import argparse
 import logging
 import os
+from pathlib import Path
+from experiment_paths import DATA_ROOT, LIST_DIR, OUTPUT_ROOT, effective_lr, reserve_run_dir, save_config
 import random
 import numpy as np
 import torch
@@ -13,15 +15,16 @@ warnings.filterwarnings('ignore')
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--root_path', type=str,
-                    default='/dataset/Synapse/', help='root dir for data')
+                    default=str(DATA_ROOT), help='root dir for data')
 parser.add_argument('--dataset', type=str,
                     default='Synapse', help='experiment_name')
 parser.add_argument('--list_dir', type=str,
-                    default='./lists/lists_Synapse', help='list dir')
+                    default=str(LIST_DIR), help='list dir')
 parser.add_argument('--num_classes', type=int,
                     default=9, help='output channel of network')
 parser.add_argument('--output_dir', type=str, 
-                    default='./model_out',help='output dir')                   
+                    default=str(OUTPUT_ROOT),help='output dir')                   
+parser.add_argument('--run_dir', default=None, help='existing reserved experiment directory from launcher')
 parser.add_argument('--max_iterations', type=int,
                     default=90000, help='maximum epoch number to train')
 parser.add_argument('--max_epochs', type=int,
@@ -66,7 +69,7 @@ if args.dataset == "Synapse":
 
 
 if __name__ == "__main__":
-    os.environ["CUDA_VISIBLE_DEVICES"] = '0'
+    # Respect CUDA_VISIBLE_DEVICES supplied by the shell; logical cuda:0 is the first visible card.
     if not args.deterministic:
         cudnn.benchmark = True
         cudnn.deterministic = False
@@ -83,19 +86,32 @@ if __name__ == "__main__":
     dataset_config = {
         'Synapse': {
             'root_path': args.root_path,
-            'list_dir': './lists/lists_Synapse',
+            'list_dir': args.list_dir,
             'num_classes': 9,
         },
     }
 
-    if args.batch_size != 24 and args.batch_size % 5 == 0:
-        args.base_lr *= args.batch_size / 24
+    args.requested_base_lr = args.base_lr
+    args.base_lr = effective_lr(args.batch_size, args.base_lr)
+    if args.img_size != 224:
+        raise ValueError('MISSFormer bridge is fixed at 224x224')
+    if args.n_gpu != 1:
+        raise ValueError('This launcher supports one visible GPU only')
     args.num_classes = dataset_config[dataset_name]['num_classes']
     args.root_path = dataset_config[dataset_name]['root_path']
     args.list_dir = dataset_config[dataset_name]['list_dir']
 
-    if not os.path.exists(args.output_dir):
-        os.makedirs(args.output_dir)
+    args.root_path = str(Path(args.root_path).expanduser().resolve())
+    args.list_dir = str(Path(args.list_dir).expanduser().resolve())
+    if not Path(args.root_path).is_dir() or not (Path(args.list_dir) / 'train.txt').is_file():
+        raise FileNotFoundError('Missing train directory or train.txt: {}, {}'.format(args.root_path, args.list_dir))
+    if args.run_dir is None:
+        args.output_dir = reserve_run_dir(args.output_dir, args.img_size, args.batch_size, args.max_epochs, args.base_lr, args.seed, args.deterministic)
+    else:
+        args.output_dir = str(Path(args.run_dir).expanduser().resolve())
+        if not Path(args.output_dir).is_dir() or (Path(args.output_dir) / 'config.json').exists():
+            raise ValueError('Reserved run directory missing or already used: ' + args.output_dir)
+    save_config(args, args.output_dir)
 
     net = MISSFormer(num_classes=args.num_classes).cuda(0)
 

@@ -6,14 +6,31 @@ cd "${PROJECT_DIR}"
 
 # 公共数据根目录：test.py 会自行追加 test_vol_h5。
 DATA_ROOT="${DATA_ROOT:-${PROJECT_DIR}/../../../../data/Synapse}"
+# CONDA_BASE 可指定服务器已有 base；默认由 conda info --base 检测。
+# CONDA_ENV_NAME 指向独立 MISSFormer 环境，避免误用 EMCAD 的依赖。
+CONDA_ENV_NAME="${CONDA_ENV_NAME:-MISSFormer}"
+CONDA_BASE="${CONDA_BASE:-}"
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  if [[ -z "${CONDA_BASE}" ]]; then CONDA_BASE="$(conda info --base)"; fi
+  source "${CONDA_BASE}/etc/profile.d/conda.sh"
+  conda activate "${CONDA_ENV_NAME}"
+fi
 PYTHON_BIN="${PYTHON_BIN:-python}"
 # 必须显式指定权重，例如 CKPT=/path/epoch_399.pth bash sh/start_test_synapse.sh。
-CKPT="${CKPT:-}"
+CKPT="${CKPT:-${PROJECT_DIR}/../../../../pretrained_pth/MISSFormer/missformer_synapse.pth}"
+CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
+export CUDA_VISIBLE_DEVICES
+# SEED 固定随机初始化和采样过程；不同种子需要独立记录，不能按测试集最优值挑选。
 SEED="${SEED:-1234}"
+# IMG_SIZE=224 对应桥接层硬编码的 56/28/14/7 尺寸；不能直接设成352。
 IMG_SIZE="${IMG_SIZE:-224}"
+# BATCH_SIZE 是单卡每次更新的切片数；默认24保留作者设置，显存不足时显式调整并记录。
 BATCH_SIZE="${BATCH_SIZE:-24}"
+# MAX_EPOCHS 是完整遍历训练集的轮数；原作者默认400，末轮保存 epoch_399.pth。
 MAX_EPOCHS="${MAX_EPOCHS:-400}"
+# BASE_LR 是请求学习率；原训练入口对部分非24批量按比例缩放，目录记录实际学习率。
 BASE_LR="${BASE_LR:-0.05}"
+# DETERMINISTIC=1 启用 cuDNN 确定性配置，0允许 benchmark；不保证跨设备位级一致。
 DETERMINISTIC="${DETERMINISTIC:-1}"
 # 1 保存 NIfTI，0 仅计算原作者指标；原作者测试程序未实现 PNG 导出。
 SAVE_NIFTI="${SAVE_NIFTI:-1}"
@@ -31,30 +48,18 @@ DATA_ROOT="$(realpath "${DATA_ROOT}")"
 CKPT_DIR="$(dirname "${CKPT}")"
 CKPT_NAME="$(basename "${CKPT}")"
 
-# 原版 test.py 仅识别 best_model.pth 或 epoch_(max_epochs-1).pth。
-# 保留真实权重名称，不将末轮权重伪装成 best_model；自动推导 epoch 文件的参数。
-if [[ "${CKPT_NAME}" =~ ^epoch_([0-9]+)\.pth$ ]]; then
-  MAX_EPOCHS="$((10#${BASH_REMATCH[1]} + 1))"
-elif [[ "${CKPT_NAME}" != best_model.pth ]]; then
-  echo "[ERROR] Original test.py supports best_model.pth or epoch_N.pth only" >&2; exit 1
-fi
-
-# 为每次测试创建独立目录；仅链接权重与原始列表，不复制权重或更改训练产物。
-# 在测试目录运行原入口，以隔离原代码硬编码的 ./test_log 与 predictions。
+# 指定实际权重文件，允许任意名称；独立测试目录位于该权重所在目录。
 RUN_ID="test_Synapse_$(date +%F_%H%M%S)_$$_${RANDOM}"
 mkdir -p "${CKPT_DIR}/test_results"
 RUN_DIR="$(mktemp -d "${CKPT_DIR}/test_results/${RUN_ID}_XXXXXX")"
-ln -s "${CKPT}" "${RUN_DIR}/${CKPT_NAME}"
-ln -s "${PROJECT_DIR}/lists" "${RUN_DIR}/lists"
 LOG_FILE="${RUN_DIR}/test.log"
 PID_FILE="${RUN_DIR}/test.pid"
-CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --output_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
+CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --checkpoint "${CKPT}" --run_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
 if [[ "${SAVE_NIFTI}" == 1 ]]; then CMD+=(--is_savenii); fi
 { printf 'CKPT=%s\nRUN_DIR=%s\n' "${CKPT}" "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"
 
 # 后台进程使用独立测试目录，避免历史日志与预测结果被覆盖。
-cd "${RUN_DIR}"
-nohup env CUDA_VISIBLE_DEVICES=0 RUN_ID="${RUN_ID}" "${CMD[@]}" >> "${LOG_FILE}" 2>&1 < /dev/null &
+nohup env CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" RUN_ID="${RUN_ID}" "${CMD[@]}" >> "${LOG_FILE}" 2>&1 < /dev/null &
 PID=$!
 printf '%s\n' "${PID}" > "${PID_FILE}"
 echo "[INFO] PID=${PID}"
