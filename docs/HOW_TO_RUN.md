@@ -26,6 +26,7 @@
 沿用 EMCAD 的 source + wait 调度方式，新增默认训练完成后测试固定末轮权重的阶段。每个 seed 必须等待训练（含TopN）和独立测试进程均退出，才启动下一项。单次训练与测试仍默认nohup后台启动，立即返回终端；队列本身也默认后台运行。模型、训练参数、TopN及数据划分不变。
 
     bash sh/run_seed_queue.sh synapse 2222 3407 5678
+    bash sh/run_seed_queue.sh synapse 2222 2222 3407 2222
 
 默认 QUEUE_RUN_TEST=1、QUEUE_TEST_CHECKPOINT=final，测试当前seed的epoch_(MAX_EPOCHS-1).pth，不根据测试指标选择权重，不回退到共享权重。如果 SYNAPSE_SAVE_FINAL=0，需要显式设置 QUEUE_TEST_CHECKPOINT=ranked（TopN榜首或关闭TopN时的best.pth，存在测试集选择偏差），或 QUEUE_RUN_TEST=0（仅连续训练）。候选权重不存在时明确失败。测试入口支持 VOLUME_PATH 指定完整H5目录；队列传递与训练一致的目录。
 
@@ -33,7 +34,7 @@
     QUEUE_RUN_TEST=0 bash sh/run_seed_queue.sh synapse 2222 3407
     SYNAPSE_SAVE_FINAL=0 QUEUE_TEST_CHECKPOINT=ranked bash sh/run_seed_queue.sh synapse 2222 3407
 
-CONTINUE_ON_ERROR=0（默认）训练、测试或启动失败即停止；1则继续，最终退出状态仍为失败。RUN_PURPOSE 可填写实验目的。Conda路径、模型超参数及TopN参数仍由原训练脚本提供，测试继承实际配置。拒绝重复/非法seed及其他数据集。CUDA_VISIBLE_DEVICES 必须是单个非负整数GPU编号，默认0。Linux flock（util-linux）保护同一项目目录下同一GPU的队列，第二条同GPU队列失败退出75；不同GPU可并行。同一项目之外的任务、单次手动启动器不受此队列锁限制。
+CONTINUE_ON_ERROR=0（默认）训练、测试或启动失败即停止；1则继续，最终退出状态仍为失败。RUN_PURPOSE 可填写实验目的。Conda路径、模型超参数及TopN参数仍由原训练脚本提供，测试继承实际配置。允许重复seed，保留输入顺序，每次重复运行均独立保存权重、日志和榜单；拒绝非法seed及其他数据集。CUDA_VISIBLE_DEVICES 必须是单个非负整数GPU编号，默认0。Linux flock（util-linux）保护同一项目目录下同一GPU的队列，第二条同GPU队列失败退出75；不同GPU可并行。同一项目之外的任务、单次手动启动器不受此队列锁限制。
 
 队列日志目录 logs/seed_queue_synapse_时间_随机后缀/ 包含 queue.log、queue.pid、status、results.tsv。results.tsv 包含训练/测试目录、日志、选中权重、执行阶段及退出码。核对PID身份后 kill -TERM 队列PID，可向当前训练或测试转发TERM并停止后续种子。队列PID并不代表GPU仍在运行，需核查状态。训练和测试仍各自保存PID及独立日志。
 

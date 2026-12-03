@@ -21,9 +21,7 @@ for requested_seed in "$@"; do
     echo "[ERROR] Invalid seed: ${requested_seed}" >&2; exit 2
   fi
   seed_value=$((10#${requested_seed}))
-  for existing_seed in "${SEEDS[@]}"; do
-    [[ "${existing_seed}" != "${seed_value}" ]] || { echo "[ERROR] Duplicate seed: ${seed_value}" >&2; exit 2; }
-  done
+  # 允许重复 seed，按输入顺序逐项执行；各次运行仍创建独立实验目录。
   SEEDS+=("${seed_value}")
 done
 
