@@ -41,3 +41,7 @@ CONTINUE_ON_ERROR=0（默认）训练、测试或启动失败即停止；1则继
 验收：在本地以模拟nohup子进程运行 bash -n 与七组调度测试，验证三个种子严格 train-start/train-end/test-start/test-end 顺序、测试失败停止、启动失败继续、仅训练模式、同GPU队列互斥、测试时TERM停止、非法种子拒绝。模拟训练/测试未使用真实PyTorch、Conda、GPU或病例。正式运行前仍需服务器验收。ranked模式未单独运行验证。
 
 训练、独立测试、队列目录均使用服务器本地时间精确到秒（YYYYMMDDHHMMSS），不再使用随机后缀。训练目录和训练日志共享同一个时间戳。重复seed串行运行时，各次训练开始时间不同；极端情况下同一秒创建完全相同的目录会直接报错而非覆盖已有结果。GPU编号仅用于区分不同GPU的队列。
+
+## 实验启动参数与日志溯源
+
+每次单独训练、测试以及队列内每个种子的训练/测试，都在原有时间戳目录中保存 launch_params.txt（Shell 启动参数、命令、PID、Conda、GPU、队列来源）、config.json（Python 最终解析参数）、run_metadata.json（Git commit/branch及已跟踪文件状态、Python/PyTorch/CUDA/cuDNN、依赖版本、GPU和驱动、实际数据划分信息）、data_split/（实际读取的清单快照及SHA256见metadata）。训练另有 training_details.json（真实SGD参数、损失权重、学习率调度、实际迭代数、数据增强、DataLoader和模型参数量）及 train_epoch_summary.csv（每轮按batch等权损失均值和训练耗时）。原有每轮Dice、TopN历史和TensorBoard均保留。测试记录 test_metrics.json（原有Dice/HD95逐病例及逐器官指标）、实际权重SHA256与 source_train_config.json（如权重旁有原训练配置）。测试CLI的学习率/训练轮数不代表生成该权重时实际使用的参数，应查看原训练配置。Git状态仅检查已跟踪文件，不保存源码补丁；清单哈希不等于完整数据集哈希。可选版本探测失败时记录不可用，不改变训练逻辑。未执行真实GPU验收。

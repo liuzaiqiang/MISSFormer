@@ -15,7 +15,8 @@ from tqdm import tqdm
 from utils import DiceLoss
 from torchvision import transforms
 from utils import test_single_volume
-from synapse_online_eval import OnlineTopN, atomic_checkpoint
+from synapse_online_eval import OnlineTopN, atomic_checkpoint, append_csv
+from run_metadata import write_json, model_counts
 from torch.nn import functional as F
 
 def trainer_synapse(args, model, snapshot_path):
@@ -59,11 +60,34 @@ def trainer_synapse(args, model, snapshot_path):
     max_epoch = args.max_epochs
     max_iterations = args.max_epochs * len(trainloader)  # max_epoch = max_iterations // len(trainloader) + 1
     logging.info("{} iterations per epoch. {} max iterations ".format(len(trainloader), max_iterations))
+    # 记录真正创建的优化器、DataLoader和模型参数量；不对模型进行额外前向或反向计算。
+    details = {
+        "model": model.__class__.__name__, "model_parameters": model_counts(model),
+        "optimizer": optimizer.__class__.__name__,
+        "optimizer_param_groups": [{key: value for key, value in group.items() if key != "params"}
+                                   for group in optimizer.param_groups],
+        "loss": {"cross_entropy_weight": 0.4, "dice_weight": 0.6},
+        "lr_schedule": {"type": "polynomial", "power": 0.9, "initial_lr": base_lr,
+                        "requested_lr": args.requested_base_lr, "update": "after optimizer.step"},
+        "epochs": max_epoch, "actual_max_iterations": max_iterations,
+        "train_samples": len(db_train), "iterations_per_epoch": len(trainloader),
+        "loader": {"batch_size": trainloader.batch_size, "num_workers": trainloader.num_workers,
+                   "pin_memory": trainloader.pin_memory, "drop_last": trainloader.drop_last,
+                   "shuffle": True},
+        "transforms": {"image": str(x_transforms), "label": str(y_transforms),
+                       "augmentation": str(db_train.img_aug)},
+        "online_evaluation": {"split": "test_vol", "cases": 12, "updates_parameters": False},
+    }
+    write_json(snapshot_path, "training_details.json", details)
+    logging.info("TRAINING_DETAILS %s", details)
     best_performance = 0.0
     online = OnlineTopN(args, snapshot_path)
     iterator = tqdm(range(max_epoch), ncols=70)
     for epoch_num in iterator:
         model.train()
+        epoch_start = time.perf_counter()
+        epoch_loss = epoch_ce = epoch_dice = 0.0
+        batches = 0
         for i_batch, sampled_batch in enumerate(trainloader):
             image_batch, label_batch = sampled_batch['image'], sampled_batch['label']
             # print("data shape---------", image_batch.shape, label_batch.shape)
@@ -75,6 +99,7 @@ def trainer_synapse(args, model, snapshot_path):
             # 总损失为交叉熵与Dice损失加权和，前者对每个位置的类别预测进行监督，后者改善区域重叠的优化目标。两项权重保持作者原始代码0.4与0.6。不能提前argmax，因为离散操作不能为正常反向传播提供连续梯度。
             loss = 0.4 * loss_ce + 0.6 * loss_dice
             # print("loss-----------", loss)
+            lr_used = optimizer.param_groups[0]['lr']
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -88,7 +113,13 @@ def trainer_synapse(args, model, snapshot_path):
             writer.add_scalar('info/total_loss', loss, iter_num)
             writer.add_scalar('info/loss_ce', loss_ce, iter_num)
 
-            logging.info('iteration %d : loss : %f, loss_ce: %f' % (iter_num, loss.item(), loss_ce.item()))
+            loss_value, ce_value, dice_value = loss.item(), loss_ce.item(), loss_dice.item()
+            epoch_loss += loss_value
+            epoch_ce += ce_value
+            epoch_dice += dice_value
+            batches += 1
+            logging.info('iteration %d : loss : %f, loss_ce: %f, loss_dice: %f, epoch: %d, batch: %d, lr_used: %.10g, lr_next: %.10g',
+                         iter_num, loss_value, ce_value, dice_value, epoch_num + 1, i_batch + 1, lr_used, lr_)
 
             if iter_num % 20 == 0:
                 # 最后一批只有一个样本时使用索引0，避免可视化日志导致训练中断。
@@ -100,6 +131,16 @@ def trainer_synapse(args, model, snapshot_path):
                 writer.add_image('train/Prediction', outputs[sample_index, ...] * 50, iter_num)
                 labs = label_batch[sample_index, ...].unsqueeze(0) * 50
                 writer.add_image('train/GroundTruth', labs, iter_num)
+
+        # 每轮训练摘要使用已经计算的batch损失，不增加模型推理；平均值为按batch等权的均值。
+        if batches:
+            summary = {"epoch": epoch_num + 1, "batches": batches, "global_iteration": iter_num,
+                       "mean_batch_loss": epoch_loss / batches, "mean_batch_ce": epoch_ce / batches,
+                       "mean_batch_dice_loss": epoch_dice / batches,
+                       "lr_next": optimizer.param_groups[0]["lr"],
+                       "train_elapsed_seconds": time.perf_counter() - epoch_start}
+            append_csv(os.path.join(snapshot_path, "train_epoch_summary.csv"), summary)
+            logging.info("TRAIN_EPOCH_SUMMARY %s", summary)
 
         # 训练 batch 全部完成后，单独执行只读 test_vol 观察；任何指标都不参与优化器或学习率。
         online.after_epoch(model, epoch_num + 1)

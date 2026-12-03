@@ -15,6 +15,8 @@ from datasets.dataset_synapse import Synapse_dataset
 from utils import test_single_volume
 from networks.MISSFormer import MISSFormer
 from trainer import trainer_synapse
+from experiment_paths import save_config
+from run_metadata import capture_startup, write_json, model_counts
 
 
 parser = argparse.ArgumentParser()
@@ -75,12 +77,14 @@ def inference(args, model, test_save_path=None):
     logging.info("{} test iterations per epoch".format(len(testloader)))
     model.eval()
     metric_list = 0.0
+    per_case = []
     for i_batch, sampled_batch in tqdm(enumerate(testloader)):
         h, w = sampled_batch["image"].size()[2:]
         image, label, case_name = sampled_batch["image"], sampled_batch["label"], sampled_batch['case_name'][0]
         metric_i = test_single_volume(image, label, model, classes=args.num_classes, patch_size=[args.img_size, args.img_size],
                                       test_save_path=test_save_path, case=case_name, z_spacing=args.z_spacing)
         metric_list += np.array(metric_i)
+        per_case.append({'case': case_name, 'per_class_dice_hd95': np.asarray(metric_i).tolist()})
         logging.info('idx %d case %s mean_dice %f mean_hd95 %f' % (i_batch, case_name, np.mean(metric_i, axis=0)[0], np.mean(metric_i, axis=0)[1]))
     metric_list = metric_list / len(db_test)
     for i in range(1, args.num_classes):
@@ -88,6 +92,13 @@ def inference(args, model, test_save_path=None):
     performance = np.mean(metric_list, axis=0)[0]
     mean_hd95 = np.mean(metric_list, axis=0)[1]
     logging.info('Testing performance in best val model: mean_dice : %f mean_hd95 : %f' % (performance, mean_hd95))
+    write_json(args.run_dir, "test_metrics.json", {
+        "checkpoint": args.checkpoint, "split": "test_vol", "cases": len(db_test),
+        "metric_order": ["dice_fraction", "hd95_grid_units"],
+        "class_names": ['aorta', 'gallbladder', 'left kidney', 'right kidney', 'liver', 'pancreas', 'spleen', 'stomach'],
+        "per_case": per_case, "per_class": metric_list.tolist(),
+        "mean_dice": float(performance), "mean_hd95": float(mean_hd95),
+    })
     return "Testing Finished!"
 
 
@@ -137,10 +148,6 @@ if __name__ == "__main__":
     snapshot = str(Path(snapshot).expanduser().resolve())
     if not os.path.isfile(snapshot):
         raise FileNotFoundError('MISSFormer checkpoint not found: ' + snapshot)
-    net = MISSFormer(num_classes=args.num_classes).cuda(0)
-    # 使用CPU映射反序列化完整模型权重，再复制到GPU实例的对应参数和缓冲区。strict=True检查缺失和多余键，并对尺寸不匹配抛出异常，避免使用部分加载的模型产生虚假测试结果。只加载来自可信来源的checkpoint，旧PyTorch的反序列化可能执行不可信内容。
-    msg = net.load_state_dict(torch.load(snapshot, map_location='cpu'), strict=True)
-    print('MISSFormer checkpoint:', snapshot, msg)
     snapshot_name = snapshot.split('/')[-1]
 
     if args.run_dir:
@@ -151,11 +158,25 @@ if __name__ == "__main__":
         if str(Path(snapshot)).startswith(str(PRETRAINED_ROOT.parent) + os.sep):
             parent = PROJECT_DIR / 'test_results' / 'MISSFormer'
         log_folder = reserve_timestamp_dir(parent, prefix='test_Synapse_')
+    args.checkpoint = snapshot
+    args.run_dir = log_folder
+    args.volume_path = str(Path(args.volume_path).expanduser().resolve())
+    args.list_dir = str(Path(args.list_dir).expanduser().resolve())
+    args.test_save_dir = os.path.join(log_folder, 'predictions') if args.is_savenii else None
+    if (Path(log_folder) / 'config.json').exists():
+        raise ValueError('Test run directory already used: ' + log_folder)
+    save_config(args, log_folder)
+    capture_startup(args, log_folder, torch, 'test', checkpoint=snapshot)
     logging.basicConfig(filename=log_folder + '/'+snapshot_name+".txt", level=logging.INFO, format='[%(asctime)s.%(msecs)03d] %(message)s', datefmt='%H:%M:%S')
     logging.getLogger().addHandler(logging.StreamHandler(sys.stdout))
     logging.info(str(args))
     logging.info('Checkpoint: %s', snapshot)
     logging.info(snapshot_name)
+    net = MISSFormer(num_classes=args.num_classes).cuda(0)
+    # 使用CPU映射反序列化完整模型权重，再复制到GPU实例的对应参数和缓冲区。strict=True检查缺失和多余键，并对尺寸不匹配抛出异常，避免使用部分加载的模型产生虚假测试结果。只加载来自可信来源的checkpoint，旧PyTorch的反序列化可能执行不可信内容。
+    msg = net.load_state_dict(torch.load(snapshot, map_location='cpu'), strict=True)
+    print('MISSFormer checkpoint:', snapshot, msg)
+    logging.info("MODEL_PARAMETERS %s", model_counts(net))
 
     if args.is_savenii:
         args.test_save_dir = os.path.join(log_folder, 'predictions')

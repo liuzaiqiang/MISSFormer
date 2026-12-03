@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from experiment_paths import DATA_ROOT, LIST_DIR, OUTPUT_ROOT, effective_lr, reserve_run_dir, save_config
 from synapse_candidate_selection import validate_topk_config
+from run_metadata import capture_startup
 import random
 import numpy as np
 import torch
@@ -131,7 +132,10 @@ if __name__ == "__main__":
         args.output_dir = str(Path(args.run_dir).expanduser().resolve())
         if not Path(args.output_dir).is_dir() or (Path(args.output_dir) / 'config.json').exists():
             raise ValueError('Reserved run directory missing or already used: ' + args.output_dir)
+    args.run_dir = args.output_dir
     save_config(args, args.output_dir)
+    # 在创建网络前保存配置与环境，启动失败时也能追溯本次实验。
+    capture_startup(args, args.output_dir, torch, 'train')
 
     # 实例化真实主模型，Synapse包含背景和八个前景器官，因此输出九个logits通道。逻辑cuda:0是CUDA_VISIBLE_DEVICES映射后的第一张可见显卡；不再在Python内部覆盖Shell指定的物理卡。主模型构造函数中的encoder_pretrained参数未参与读取，不额外引入预训练。
     net = MISSFormer(num_classes=args.num_classes).cuda(0)

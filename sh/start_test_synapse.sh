@@ -79,12 +79,24 @@ PID_FILE="${RUN_DIR}/test.pid"
 # Bash 数组用于构造实际执行命令，每个选项和值保持独立元素，避免路径中有空格时发生意外拆分。参数通过数组展开传给 Python，不能在 Shell 里声明后就认为已经生效，仍应检查 Python 解析逻辑与最终日志。
 CMD=("${PYTHON_BIN}" -u "${PROJECT_DIR}/test.py" --dataset Synapse --volume_path "${DATA_ROOT}" --test_volume_dir "${VOLUME_PATH}" --checkpoint "${CKPT}" --run_dir "${RUN_DIR}" --num_classes 9 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
 if [[ "${SAVE_NIFTI}" == 1 ]]; then CMD+=(--is_savenii); fi
-{ printf 'CKPT=%s\nRUN_DIR=%s\n' "${CKPT}" "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"
+# 只记录与本次实验有关的配置，不转储整个环境（避免泄露无关环境变量）。
+export CONDA_BASE CONDA_ENV_PREFIX
+export RUN_PURPOSE="${RUN_PURPOSE:-single_run}"
+export LAUNCH_LOG_FILE="${LOG_FILE}"
+{
+  printf 'START_TIME=%s\n' "$(date --iso-8601=seconds)"
+  printf 'DATASET=Synapse\nMODEL=MISSFormer\n'
+  for key in RUN_ID RUN_PURPOSE QUEUE_DIR PROJECT_DIR RUN_DIR LOG_FILE PID_FILE CONDA_BASE CONDA_ENV_PREFIX PYTHON_BIN CUDA_VISIBLE_DEVICES DATA_ROOT VOLUME_PATH CKPT TEST_OUTPUT_ROOT SEED IMG_SIZE BATCH_SIZE MAX_EPOCHS BASE_LR DETERMINISTIC SAVE_NIFTI; do
+    printf '%s=%q\n' "${key}" "${!key-}"
+  done
+  printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'
+} | tee "${RUN_DIR}/launch_params.txt" "${LOG_FILE}"
 
 # 后台进程使用独立测试目录，避免历史日志与预测结果被覆盖。
 nohup env CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" RUN_ID="${RUN_ID}" "${CMD[@]}" >> "${LOG_FILE}" 2>&1 < /dev/null &
 PID=$!
 printf '%s\n' "${PID}" > "${PID_FILE}"
+printf 'PID=%s\n' "${PID}" | tee -a "${RUN_DIR}/launch_params.txt" "${LOG_FILE}"
 echo "[INFO] PID=${PID}"
 echo "[INFO] PID_FILE=${PID_FILE}"
 echo "[INFO] LOG_FILE=${LOG_FILE}"

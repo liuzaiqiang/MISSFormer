@@ -81,12 +81,24 @@ PID_FILE="${RUN_DIR}/train.pid"
 # 输出命令及配置；原作者的 trainer 仍在 RUN_DIR 写入 log.txt 和 checkpoint。
 # Bash 数组用于构造实际执行命令，每个选项和值保持独立元素，避免路径中有空格时发生意外拆分。参数通过数组展开传给 Python，不能在 Shell 里声明后就认为已经生效，仍应检查 Python 解析逻辑与最终日志。
 CMD=("${PYTHON_BIN}" -u train.py --dataset Synapse --root_path "${DATA_ROOT}" --volume_path "${VOLUME_PATH}" --synapse_topk_enabled "${SYNAPSE_TOPK_ENABLED}" --synapse_topk_size "${SYNAPSE_TOPK_SIZE}" --synapse_topk_dice_threshold "${SYNAPSE_TOPK_DICE_THRESHOLD}" --synapse_save_final "${SYNAPSE_SAVE_FINAL}" --output_dir "${OUTPUT_ROOT}" --run_dir "${RUN_DIR}" --num_classes 9 --n_gpu 1 --seed "${SEED}" --img_size "${IMG_SIZE}" --batch_size "${BATCH_SIZE}" --max_epochs "${MAX_EPOCHS}" --base_lr "${BASE_LR}" --deterministic "${DETERMINISTIC}")
-{ printf 'RUN_DIR=%s\n' "${RUN_DIR}"; printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'; } | tee "${LOG_FILE}"
+# 只记录与本次实验有关的配置，不转储整个环境（避免泄露无关环境变量）。
+export CONDA_BASE CONDA_ENV_PREFIX
+export RUN_PURPOSE="${RUN_PURPOSE:-single_run}"
+export LAUNCH_LOG_FILE="${LOG_FILE}"
+{
+  printf 'START_TIME=%s\n' "$(date --iso-8601=seconds)"
+  printf 'DATASET=Synapse\nMODEL=MISSFormer\n'
+  for key in RUN_ID RUN_PURPOSE QUEUE_DIR PROJECT_DIR RUN_DIR LOG_FILE PID_FILE CONDA_BASE CONDA_ENV_PREFIX PYTHON_BIN CUDA_VISIBLE_DEVICES DATA_ROOT VOLUME_PATH OUTPUT_ROOT SEED IMG_SIZE BATCH_SIZE MAX_EPOCHS BASE_LR DETERMINISTIC SYNAPSE_TOPK_ENABLED SYNAPSE_TOPK_SIZE SYNAPSE_TOPK_DICE_THRESHOLD SYNAPSE_SAVE_FINAL; do
+    printf '%s=%q\n' "${key}" "${!key-}"
+  done
+  printf 'COMMAND='; printf '%q ' "${CMD[@]}"; printf '\n'
+} | tee "${RUN_DIR}/launch_params.txt" "${LOG_FILE}"
 
 # nohup 忽略终端挂断，关闭标准输入，合并标准输出和错误，保存真实 Python 进程 PID。
 nohup env CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES}" RUN_ID="${RUN_ID}" "${CMD[@]}" >> "${LOG_FILE}" 2>&1 < /dev/null &
 PID=$!
 printf '%s\n' "${PID}" > "${PID_FILE}"
+printf 'PID=%s\n' "${PID}" | tee -a "${RUN_DIR}/launch_params.txt" "${LOG_FILE}"
 echo "[INFO] PID=${PID}"
 echo "[INFO] PID_FILE=${PID_FILE}"
 echo "[INFO] LOG_FILE=${LOG_FILE}"
